@@ -1,0 +1,11 @@
+{% extends "base.html" %}
+{% block style %}.permit{color:var(--good);font-weight:600}.deny{color:var(--bad);font-weight:600}{% endblock %}
+{% block main %}
+<h1>Rules</h1>{% if note %}<p class="note" role="status">{{ note }}</p>{% endif %}<p>The first matching rule wins. Everything else is dropped.</p>
+{% if may_change %}<form method="post" action="/rules" class="row card"><div><label for="action">Action</label><select id="action" name="action"><option>deny<option>permit</select></div>
+<div><label for="src">From</label><input id="src" name="src" list="places" required></div><div><label for="dst">To</label><input id="dst" name="dst" list="places" required></div><div><label for="ports">Ports</label><input id="ports" name="ports" placeholder="22,443 or any" required></div><div><label for="note">Note</label><input id="note" name="note"></div><button>Add rule</button></form>
+<datalist id="places"><option>any{% for z in zones %}<option>{{ z }}{% endfor %}{% for h in company.hosts if not h.startswith('ws-') %}<option>{{ h }}{% endfor %}</datalist>{% endif %}
+<div class="scroll"><table><tr><th>#</th><th>Action</th><th>From</th><th>To</th><th>Ports</th><th>Note</th>{% if may_change %}<th>Remove</th>{% endif %}</tr>
+{% for r in rules %}<tr><td>{{ loop.index }}</td><td class="{{ r.action }}">{{ r.action }}</td><td>{{ r.src }}</td><td>{{ r.dst }}</td><td>{{ r.ports if r.ports == 'any' else r.ports|join(', ') }}</td><td>{{ r.note }}</td>{% if may_change %}<td><form method="post" action="/rules"><button class="plain" name="remove" value="{{ loop.index }}">Remove</button></form></td>{% endif %}</tr>{% endfor %}</table></div>
+<h2>Recent decisions</h2><div class="scroll"><table><tr><th>Time</th><th>Result</th><th>Source</th><th>Destination</th><th>Reason</th></tr>{% for e in events %}<tr><td>{{ e.time|when }}</td><td class="{{ 'permit' if e.ok else 'deny' }}">{{ 'allowed' if e.ok else 'dropped' }}</td><td>{{ e.src }} ({{ e.src_name }})</td><td>{{ e.dst }}:{{ e.port }}</td><td>{{ e.why }}</td></tr>{% endfor %}</table></div>
+{% endblock %}

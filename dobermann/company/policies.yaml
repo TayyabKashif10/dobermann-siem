@@ -1,0 +1,273 @@
+# The security policy of Brackenfield Logistics, as enforced by core/policy.py.
+# Written documents are rendered from the same values, so they cannot drift apart.
+
+authentication:
+  min_length: 12
+  min_character_classes: 3
+  history: 5
+  max_age_days: 90
+  lockout_threshold: 5
+  lockout_window_minutes: 15
+  lockout_minutes: 15
+  idle_timeout_minutes: 15
+
+mfa:
+  services: [vpn]                       # everyone needs a code here
+  account_kinds: [admin]                # these accounts need one everywhere
+  step_seconds: 30
+
+privileged_access:
+  account_prefix: adm-
+  roles: [sysadmin, netadmin, dba]      # may only be held by admin accounts
+  jump_host: jump01
+
+separation_of_duties:                   # roles nobody may hold together
+  - [finance, finance-approver]
+  - [sysadmin, security-analyst]
+  - [helpdesk, sysadmin]
+
+classification:
+  levels: [public, internal, confidential, restricted]
+  shares:
+    public: internal
+    projects: internal
+    operations: confidential
+    warehouse: internal
+    sales: confidential
+    finance: confidential
+    hr: restricted
+    it: confidential
+    support: internal
+  tables:
+    customers.*: confidential
+    customers.shipments: internal
+    customers.portal_users: restricted
+    erp.*: internal
+    erp.invoices: confidential
+    erp.payments: confidential
+    erp.integration_settings: confidential
+    hr.*: confidential
+    hr.payroll: restricted
+
+logging:
+  retention_days: 90
+  required:                             # files that must exist on hosts running each service
+    ssh: [auth.log]
+    ldap: [directory.log]
+    dns: [named/queries.log]
+    postgres: [postgresql/postgresql.log]
+    ftp: [vsftpd.log]
+    smb: [samba/audit.log]
+    smtp: [mail.log]
+    redis: [redis/redis.log]
+    socks: [vpn.log]
+    fwadmin: [firewall.log, device.log]
+    telnet: [device.log]
+    www: [nginx/access.log]
+    api: [nginx/access.log]
+    intranet: [nginx/access.log]
+    erp: [nginx/access.log]
+    webmail: [nginx/access.log]
+
+# "action resource" pairs. Wildcards allowed. {self}, {dept} and {workstation}
+# are filled in from the user's record. A deny always beats an allow.
+roles:
+  employee:
+    title: Employee
+    clearance: internal
+    allow:
+      - login.webmail *
+      - login.smtp *
+      - login.intranet *
+      - login.vpn *
+      - login.ldap *
+      - login.smb *
+      - login.ftp *
+      - login.erp *
+      - login.rdweb *
+      - login.rdp {workstation}
+      - share.read public
+      - share.read projects
+      - share.write projects
+      - share.read {dept}
+      - share.write {dept}
+      - directory.read *
+      - erp.use diagnostics
+      - hr.read employee:{self}
+      - leave.request {self}
+      - document.upload *
+  operations:
+    title: Operations
+    clearance: confidential
+    allow: [erp.use orders, erp.use vehicles, erp.edit orders, erp.edit vehicles, erp.use inventory,
+            login.postgres *, db.connect customers, db.read customers.shipments, db.write customers.shipments]
+  warehouse:
+    title: Warehouse
+    clearance: internal
+    allow: [erp.use inventory, erp.edit inventory, erp.use orders, login.postgres *, db.connect erp, db.read erp.inventory]
+  sales:
+    title: Sales
+    clearance: confidential
+    allow: [erp.use orders, erp.use customers, erp.edit orders, login.postgres *, db.connect customers,
+            db.read customers.customers, db.read customers.quotes, db.write customers.quotes, db.read customers.shipments]
+  finance:
+    title: Finance
+    clearance: confidential
+    allow: [erp.use invoices, erp.use payments, erp.edit invoices, payment.create *, login.postgres *, db.connect erp,
+            db.read erp.invoices, db.read erp.payments, db.read erp.suppliers]
+  finance-approver:
+    title: Finance approver
+    clearance: confidential
+    allow: [erp.use invoices, erp.use payments, payment.approve *, login.postgres *, db.connect erp,
+            db.read erp.invoices, db.read erp.payments, db.read erp.suppliers]
+  hr:
+    title: Human resources
+    clearance: restricted
+    allow: [hr.read *, hr.edit *, login.postgres *, db.connect hr, db.read hr.*, db.write hr.employees, db.write hr.leave_requests]
+  it:
+    title: IT
+    clearance: confidential
+    allow: [account.view *]
+  support:
+    title: Customer support
+    clearance: confidential
+    allow: [erp.use orders, erp.use customers, login.postgres *, db.connect customers, db.read customers.shipments, db.read customers.customers]
+  manager:
+    title: Department manager
+    clearance: confidential
+    allow: [leave.approve team:*, hr.read team:*]
+  helpdesk:
+    title: Helpdesk
+    clearance: internal
+    allow: [account.view *, account.reset standard:*, account.unlock standard:*]
+  dba:
+    title: Database admin
+    clearance: restricted
+    allow: [login.ssh jump01, login.ssh db01, sudo db01, login.postgres *, db.connect *, db.read *, db.write *, db.admin *]
+    deny: [db.read hr.payroll, db.write hr.payroll]
+  sysadmin:
+    title: System admin
+    clearance: confidential
+    allow: [login.ssh *, sudo *, login.rdp *, logs.read *, account.view *]
+  netadmin:
+    title: Network admin
+    clearance: confidential
+    allow: [login.ssh jump01, login.telnet *, login.fwadmin *, net.read *, net.configure *]
+  security-analyst:
+    title: Security analyst
+    clearance: confidential
+    allow: [login.ssh *, logs.read *, account.view *, policy.audit *, login.fwadmin *, net.read *]
+  contractor:
+    title: Contractor
+    clearance: internal
+    allow: [login.vpn *, login.smb *, login.webmail *, login.smtp *, login.ssh jump01, share.read projects]
+  svc-web:
+    title: Website service
+    clearance: restricted
+    allow: [login.postgres *, db.connect customers, db.read customers.*, db.write customers.contact_messages, db.write customers.portal_users]
+  svc-api:
+    title: API service
+    clearance: restricted
+    allow: [login.postgres *, db.connect customers, db.read customers.*, db.write customers.shipments, db.write customers.quotes]
+  svc-erp:
+    title: ERP service
+    clearance: confidential
+    allow: [login.postgres *, db.connect erp, db.connect customers, db.read erp.*, db.write erp.*, db.read customers.customers]
+    deny: [db.write erp.integration_settings]
+  svc-intranet:
+    title: Intranet service
+    clearance: restricted
+    allow: [login.postgres *, db.connect hr, db.read hr.*, db.write hr.leave_requests, db.write hr.employees]
+  svc-report:
+    title: Reporting service
+    clearance: confidential
+    allow: [login.postgres *, db.connect erp, db.connect customers, db.read erp.*, db.read customers.customers, db.read customers.shipments]
+  svc-backup:
+    title: Backup service
+    clearance: restricted
+    allow: [login.ssh backup01, login.postgres *, db.connect *, db.read *]
+
+# Approved deviations. An exception past its end date is reported as a violation.
+exceptions:
+  - id: EX-01
+    policy: mfa
+    role: contractor
+    reason: Contractors have no company phones yet
+    approved_by: IT manager
+    expires: 2026-06-30
+  - id: EX-02
+    policy: lockout
+    role: contractor
+    reason: Vendor scripts kept locking the accounts
+    approved_by: IT manager
+    expires: 2026-06-30
+
+documents:
+  - id: IS-01
+    title: Information security policy
+    kind: enforced
+    body: |
+      Information is protected according to its value. Access is denied unless a role grants it.
+      Every member of staff, contractor and system is covered by this policy and the ones below it.
+      Data carries one of these labels: {{ classification.levels | join(', ') }}. A person needs both a role that
+      grants access and clearance at or above the label.
+  - id: IS-02
+    title: Access control and RBAC
+    kind: enforced
+    body: |
+      Permissions belong to roles and people are given roles. Nobody is granted a permission directly.
+      Roles follow the job: when someone joins, moves or leaves, their roles change the same day and open sessions end.
+      These roles may never be held together:
+      {% for pair in separation_of_duties %}
+      - {{ pair | join(' and ') }}
+      {% endfor %}
+      Nobody may approve a payment they created.
+  - id: IS-03
+    title: Authentication
+    kind: enforced
+    body: |
+      - Passwords have at least {{ authentication.min_length }} characters from {{ authentication.min_character_classes }} of: lower case, upper case, digits, symbols.
+      - The last {{ authentication.history }} passwords cannot be reused, and passwords expire after {{ authentication.max_age_days }} days.
+      - {{ authentication.lockout_threshold }} failures within {{ authentication.lockout_window_minutes }} minutes lock the account for {{ authentication.lockout_minutes }} minutes.
+      - Idle sessions end after {{ authentication.idle_timeout_minutes }} minutes.
+      - A one-time code is required for {{ mfa.services | join(', ') | upper }} and on every administrator account.
+  - id: IS-04
+    title: Privileged access
+    kind: enforced
+    body: |
+      Administrators use a separate account starting with "{{ privileged_access.account_prefix }}" for administration and nothing else.
+      Servers are administered only through {{ privileged_access.jump_host }}. Roles limited to these accounts: {{ privileged_access.roles | join(', ') }}.
+  - id: IS-05
+    title: Network security
+    kind: enforced
+    body: |
+      The network is split into zones. Traffic between zones is dropped unless a firewall rule permits it.
+      Only network administrators change firewall or switch settings. Default device passwords must be changed before use.
+  - id: IS-06
+    title: Logging and monitoring
+    kind: enforced
+    body: |
+      Every system records logins, refusals and administrative actions in its own log. Logs are kept for {{ logging.retention_days }} days.
+      Security analysts may read logs. Nobody may alter them.
+  - id: IS-07
+    title: Acceptable use
+    kind: written
+    body: |
+      Company systems are for company work. Do not share passwords, store them in documents, or install unapproved software.
+  - id: IS-08
+    title: Incident response
+    kind: written
+    body: |
+      Report anything suspicious to helpdesk@brackenfield.local at once. The security analyst triages within one hour,
+      contains the affected accounts and hosts, and records what happened. The IT manager informs directors and customers.
+  - id: IS-09
+    title: Backup and recovery
+    kind: written
+    body: |
+      Databases and shares are backed up every night to backup01 and restores are tested each quarter.
+      Backups carry the same data label as the original.
+  - id: IS-10
+    title: Vendor and contractor access
+    kind: written
+    body: |
+      Vendor access is requested by a manager, limited to named systems, and has an end date. Vendors follow all company policies.

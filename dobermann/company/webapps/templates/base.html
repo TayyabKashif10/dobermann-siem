@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{% block title %}{{ app }} | {{ company.name }}{% endblock %}</title>
+<style>
+:root{--ink:#17262b;--soft:#55666c;--line:#d5dcdd;--paper:#f4f6f5;--card:#fff;--brand:#0f4c55;--brand-ink:#fff;--mark:#f2b705;--good:#1c7a4a;--bad:#b3261e;--focus:#0b7285}
+*{box-sizing:border-box}
+body{margin:0;font:15px/1.5 "Segoe UI",system-ui,sans-serif;color:var(--ink);background:var(--paper)}
+a{color:var(--brand)}
+:focus-visible{outline:3px solid var(--focus);outline-offset:2px}
+header.bar{background:var(--brand);color:var(--brand-ink);border-bottom:4px solid var(--mark)}
+header.bar .in{max-width:1180px;margin:auto;padding:12px 20px;display:flex;gap:8px 24px;align-items:center;flex-wrap:wrap}
+header.bar b{font-size:17px}
+header.bar nav{display:flex;gap:4px;flex-wrap:wrap;flex:1}
+header.bar a{color:inherit;text-decoration:none;padding:5px 10px;border-radius:4px}
+header.bar a:hover{background:#ffffff22}
+header.bar a[aria-current]{background:#ffffff2e;font-weight:600}
+main{max-width:1180px;margin:auto;padding:28px 20px 60px}
+h1{font-size:25px;line-height:1.2;margin:0 0 16px}
+h2{font-size:18px;margin:28px 0 10px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:6px;padding:18px 20px;margin:0 0 18px}
+.scroll{overflow-x:auto}
+table{border-collapse:collapse;width:100%;background:var(--card);font-variant-numeric:tabular-nums}
+th,td{text-align:left;padding:8px 12px;border-bottom:1px solid var(--line);vertical-align:middle}
+th{font-size:13px;color:var(--soft);font-weight:600}
+label{display:block;font-weight:600;margin:0 0 4px}
+input,select,textarea{font:inherit;color:inherit;padding:8px 10px;border:1px solid #9fadb0;border-radius:4px;background:#fff;width:100%;max-width:420px}
+textarea{max-width:none;min-height:180px}
+.row{display:flex;gap:12px;flex-wrap:wrap;align-items:end}
+.row>*{flex:0 1 auto}.row input,.row select{width:auto}
+form p{margin:0 0 14px}
+button,.button{font:inherit;font-weight:600;background:var(--brand);color:#fff;border:0;border-radius:4px;padding:9px 16px;cursor:pointer;text-decoration:none;display:inline-block}
+button.plain{background:#e3e9e9;color:var(--ink)}
+td form{display:flex;gap:6px;margin:0}td button{padding:4px 10px}td select,td input{padding:4px 6px;width:auto;max-width:130px}
+.note{border-left:4px solid var(--mark);background:#fff8e0;padding:10px 14px;margin:0 0 18px}
+.error{border-left-color:var(--bad);background:#fdecea}
+.muted{color:var(--soft)}
+pre{background:#10191c;color:#dbe7e7;padding:14px;border-radius:6px;overflow-x:auto;white-space:pre-wrap;font:13px/1.5 Consolas,monospace}
+code{font-family:Consolas,monospace;overflow-wrap:anywhere}
+.tiles{display:grid;grid-template-columns:repeat(auto-fill,minmax(180px,1fr));gap:14px}
+.tiles a,.tiles div{background:var(--card);border:1px solid var(--line);border-radius:6px;padding:14px 16px;text-decoration:none;color:inherit}
+.tiles strong{display:block;font-size:24px}
+{% block style %}{% endblock %}
+</style>
+</head>
+<body>
+{% block header %}
+<header class="bar"><div class="in">
+<b>{{ company.name.split()[0] }} {{ app }}</b>
+<nav aria-label="Main">{% for href, label in nav %}<a href="{{ href }}"{% if path == href or (href != '/' and path.startswith(href)) %} aria-current="page"{% endif %}>{{ label }}</a>{% endfor %}</nav>
+{% if user %}<span>{{ user.name }}</span><a href="/logout">Log out</a>{% endif %}
+</div></header>
+{% endblock %}
+<main>
+{% block main %}{% endblock %}
+</main>
+</body>
+</html>

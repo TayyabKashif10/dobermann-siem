@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>{{ target.name }} | Remote desktop</title>
+<style>
+*{box-sizing:border-box}html,body{height:100%;margin:0}
+body{font:14px/1.45 "Segoe UI",system-ui,sans-serif;color:#1b2528;background:linear-gradient(160deg,#0f4c55,#17323a 60%,#101f25);overflow:hidden}
+button,input,textarea{font:inherit;color:inherit}:focus-visible{outline:2px solid #f2b705;outline-offset:1px}
+#icons{position:absolute;inset:16px auto auto 16px;display:grid;gap:10px}
+#icons button{width:92px;padding:10px 6px;background:none;border:0;border-radius:4px;color:#fff;cursor:pointer;text-shadow:0 1px 2px #000}
+#icons button:hover{background:#ffffff26}#icons svg{display:block;margin:0 auto 4px;width:34px;height:34px}
+.win{position:absolute;width:min(720px,94vw);height:min(460px,76vh);background:#fff;border-radius:6px;box-shadow:0 14px 44px #0008;display:flex;flex-direction:column;overflow:hidden}
+.win>header{background:#e6ebeb;padding:6px 6px 6px 12px;display:flex;align-items:center;gap:8px;cursor:move;user-select:none}
+.win>header b{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.win>header button{border:0;background:none;width:32px;height:28px;border-radius:4px;cursor:pointer}.win>header button:hover{background:#c33;color:#fff}
+.tools{display:flex;gap:6px;padding:8px;border-bottom:1px solid #d5dcdd}.tools input{flex:1;min-width:0;padding:5px 8px;border:1px solid #9fadb0;border-radius:4px}.tools button{padding:5px 12px;border:1px solid #9fadb0;border-radius:4px;background:#f4f6f5;cursor:pointer}
+.files{flex:1;overflow:auto;margin:0;padding:4px;list-style:none}.files button{display:flex;width:100%;gap:10px;border:0;background:none;padding:5px 8px;text-align:left;border-radius:4px;cursor:pointer}.files button:hover{background:#e3eff0}.files span{flex:1;overflow-wrap:anywhere}.files small{color:#55666c}
+textarea{flex:1;border:0;padding:10px;resize:none;font:13px/1.5 Consolas,monospace}
+.term{flex:1;overflow:auto;background:#0c1214;color:#dbe7e7;font:13px/1.45 Consolas,monospace;padding:10px;white-space:pre-wrap;overflow-wrap:anywhere}.term form{display:flex}.term input{flex:1;min-width:0;background:none;border:0;color:inherit;outline:0;font:inherit;padding:0}
+#task{position:absolute;inset:auto 0 0 0;height:44px;background:#0b171be0;color:#e8efef;display:flex;align-items:center;gap:14px;padding:0 14px}#task span{flex:1}#task a{color:#fff}
+#gate{position:absolute;inset:0;display:grid;place-items:center;background:#0f2b31;color:#fff;text-align:center}#gate form{display:grid;gap:10px}#gate input{padding:8px;border-radius:4px;border:0;color:#111}#gate button{padding:8px;border:0;border-radius:4px;background:#f2b705;font-weight:600}
+</style></head>
+<body>
+<div id="icons" hidden>
+<button data-open="files"><svg viewBox="0 0 24 24" fill="#f2b705" aria-hidden="true"><path d="M2 5h7l2 3h11v12H2z"/></svg>Files</button>
+<button data-open="shares"><svg viewBox="0 0 24 24" fill="#8ed1c6" aria-hidden="true"><path d="M3 4h18v6H3zM3 13h18v6H3z"/></svg>File shares</button>
+<button data-open="note"><svg viewBox="0 0 24 24" fill="#fff" aria-hidden="true"><path d="M5 2h11l4 4v16H5z"/></svg>Notepad</button>
+<button data-open="term"><svg viewBox="0 0 24 24" aria-hidden="true"><path fill="#111" stroke="#fff" d="M2 4h20v16H2z"/><path stroke="#fff" fill="none" stroke-width="2" d="m6 9 3 3-3 3m5 0h5"/></svg>Command prompt</button>
+</div>
+<div id="task" hidden><b>{{ target.name }}</b><span>{{ user.name }}</span><time id="clock"></time><a href="/">Disconnect</a></div>
+<div id="gate"><form id="connect"><h1>{{ target.name }}</h1><p id="state" role="status">{{ 'Enter your one-time code to connect.' if needs_code else 'Connecting...' }}</p>{% if needs_code %}<input id="code" aria-label="One-time code" inputmode="numeric" autofocus><button>Connect</button>{% endif %}<a href="/" style="color:#fff">Back to your computers</a></form></div>
+<script>
+const $=s=>document.querySelector(s),needsCode={{ needs_code|tojson }},hostName={{ target.name|tojson }};
+let ws,next=1,home='',top_=10;const waiting={};
+const el=(tag,props={},...kids)=>{const n=Object.assign(document.createElement(tag),props);n.append(...kids);return n};
+const ask=(op,args={})=>new Promise((ok,no)=>{const id=next++;waiting[id]=[ok,no];ws.send(JSON.stringify({id,op,...args}))});
+const toText=b=>new TextDecoder().decode(Uint8Array.from(atob(b),c=>c.charCodeAt(0)));
+const toB64=t=>{let s='';for(const b of new TextEncoder().encode(t))s+=String.fromCharCode(b);return btoa(s)};
+function fail(text){$('#gate').style.display='grid';$('#state').textContent=text;$('#icons').hidden=$('#task').hidden=true}
+function connect(code){ws=new WebSocket(`${location.protocol==='https:'?'wss':'ws'}://${location.host}/ws/${hostName}${code?'?code='+encodeURIComponent(code):''}`);
+ ws.onmessage=e=>{const m=JSON.parse(e.data);if(m.id===0){if(m.error)return fail(m.error);home=m.home;$('#gate').style.display='none';$('#icons').hidden=$('#task').hidden=false;return}
+  const w=waiting[m.id];delete waiting[m.id];if(!w)return;m.error?w[1](new Error(m.error)):w[0](m)};
+ ws.onclose=()=>{if($('#gate').style.display==='none')fail('The session has ended.')}}
+$('#connect').onsubmit=e=>{e.preventDefault();$('#state').textContent='Connecting...';connect($('#code')?.value)};
+if(!needsCode)connect();
+function win(title){const name=el('b',{textContent:title}),close=el('button',{type:'button',textContent:'✕',ariaLabel:'Close window'}),head=el('header',{},name,close),w=el('section',{className:'win',ariaLabel:title},head);
+ const step=(document.querySelectorAll('.win').length%6)*26;w.style.left=Math.min(130+step,innerWidth*.04+step+90)+'px';w.style.top=20+step+'px';w.style.zIndex=++top_;w.onpointerdown=()=>w.style.zIndex=++top_;close.onclick=()=>w.remove();
+ head.onpointerdown=e=>{if(e.target===close)return;const x=e.clientX-w.offsetLeft,y=e.clientY-w.offsetTop;head.setPointerCapture(e.pointerId);head.onpointermove=m=>{w.style.left=m.clientX-x+'px';w.style.top=Math.max(0,m.clientY-y)+'px'};head.onpointerup=()=>head.onpointermove=null};
+ document.body.append(w);return{w,name}}
+const join=(a,b)=>a.replace(/\\+$/,'')+'\\'+b;
+function up(p){const m=p.match(/^(\\\\[^\\]+|[A-Z]:)(.*)$/);if(!m)return p;const rest=m[2].replace(/\\+$/,'').split('\\').slice(0,-1).join('\\');return m[1]+(rest||(m[1].endsWith(':')?'\\':''))}
+function files(start){const{w,name}=win('Files'),path=el('input',{value:start,ariaLabel:'Folder'}),list=el('ul',{className:'files'}),bar=el('form',{className:'tools'},el('button',{type:'button',textContent:'Up',onclick:()=>{path.value=up(path.value);load()}}),path,el('button',{textContent:'Go'}));
+ bar.onsubmit=e=>{e.preventDefault();load()};w.append(bar,list);
+ async function load(){name.textContent=path.value;list.replaceChildren(el('li',{textContent:'Loading...'}));try{const{entries}=await ask('list',{path:path.value});
+  list.replaceChildren(...entries.map(f=>el('li',{},el('button',{type:'button',onclick:()=>{const p=join(path.value,f.name);f.dir?(path.value=p,load()):note(p)}},el('span',{textContent:(f.dir?'📁 ':'📄 ')+f.name}),el('small',{textContent:f.dir?'':f.size+' bytes'})))));if(!entries.length)list.replaceChildren(el('li',{textContent:'This folder is empty.'}))}
+  catch(e){list.replaceChildren(el('li',{textContent:e.message}))}}load()}
+async function note(file=join(home,'Documents\\new.txt'),fresh=false){const{w,name}=win('Notepad'),path=el('input',{value:file,ariaLabel:'File'}),text=el('textarea',{ariaLabel:'Contents',spellcheck:false}),save=el('button',{type:'button',textContent:'Save'});w.append(el('div',{className:'tools'},path,save),text);
+ save.onclick=async()=>{try{await ask('write',{path:path.value,data:toB64(text.value)});name.textContent='Saved '+path.value}catch(e){name.textContent=e.message}};
+ if(!fresh)try{text.value=toText((await ask('read',{path:file})).data);name.textContent=file}catch(e){name.textContent=e.message}}
+function term(){const{w}=win('Command prompt'),out=el('span'),label=el('span'),input=el('input',{ariaLabel:'Command',autocomplete:'off',spellcheck:false}),form=el('form',{},label,input),box=el('div',{className:'term'},out,form),past=[];let at=0;w.append(box);box.onclick=()=>input.focus();
+ form.onsubmit=async e=>{e.preventDefault();const command=input.value;out.append(label.textContent+command+'\n');input.value='';if(command){past.push(command);at=past.length}try{const r=await ask('run',{command});if(r.closed)return w.remove();if(r.out.includes('\x1b[2J'))out.textContent='';else out.append(r.out);label.textContent=r.prompt}catch(x){out.append(x.message+'\n')}box.scrollTop=box.scrollHeight};
+ input.onkeydown=e=>{if(e.key==='ArrowUp'&&at>0)input.value=past[--at];if(e.key==='ArrowDown'&&at<past.length)input.value=past[++at]||''};
+ ask('run',{command:''}).then(r=>{label.textContent=r.prompt;input.focus()})}
+document.querySelectorAll('[data-open]').forEach(b=>b.onclick=()=>({files:()=>files(home),shares:()=>files('\\\\files01'),note:()=>note(undefined,true),term}[b.dataset.open]()));
+setInterval(()=>$('#clock').textContent=new Date().toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'}),1000);
+</script></body></html>

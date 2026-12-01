@@ -1,0 +1,3 @@
+{% extends "base.html" %}
+{% block main %}<h1>Your computers</h1>
+{% if hosts %}<div class="scroll"><table><tr><th>Computer</th><th>Description</th><th></th></tr>{% for h in hosts %}<tr><td>{{ h.name }}</td><td>{{ h.role }}</td><td><a class="button" href="/desktop/{{ h.name }}">Connect</a></td></tr>{% endfor %}</table></div>{% else %}<p>Your role has no remote computers.</p>{% endif %}{% endblock %}

@@ -1,0 +1,13 @@
+{% extends "base.html" %}
+{% block style %}.new td{font-weight:600}{% endblock %}
+{% block main %}
+{% if view == 'inbox' %}
+{% if note %}<p class="note" role="status">{{ note }}</p>{% endif %}<h1>Inbox</h1>
+<div class="scroll"><table><tr><th>From</th><th>Subject</th><th>Received</th></tr>{% for m in messages %}<tr{% if not m.read %} class="new"{% endif %}><td>{{ m.from }}</td><td><a href="/m/{{ m.id }}">{{ m.subject }}</a></td><td>{{ m.time|when }}</td></tr>{% else %}<tr><td colspan="3">No messages yet.</td></tr>{% endfor %}</table></div>
+{% elif view == 'read' %}
+<h1>{{ message.subject }}</h1><div class="card"><p class="muted">From {{ message.from }}<br>To {{ message.to }}<br>{{ message.received }}</p><div style="white-space:pre-wrap">{{ message.body }}</div></div><a class="button" href="/compose?to={{ message.from|urlencode }}&subject={{ ('Re: ' ~ message.subject)|urlencode }}">Reply</a>
+{% else %}
+<h1>Write a message</h1>{% if error %}<p class="note error" role="alert">{{ error }}</p>{% endif %}
+<form method="post" class="card"><p><label for="to">To</label><input id="to" name="to" value="{{ to }}" required></p><p><label for="subject">Subject</label><input id="subject" name="subject" value="{{ subject }}"></p><p><label for="body">Message</label><textarea id="body" name="body"></textarea></p><button>Send message</button></form>
+{% endif %}
+{% endblock %}

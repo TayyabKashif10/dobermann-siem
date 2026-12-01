@@ -1,0 +1,8 @@
+{% extends "base.html" %}
+{% block main %}
+<h1>You are connected</h1>
+<div class="card"><p>Your address inside the company is <b>{{ tunnel.pool_ip }}</b>.</p>
+<p>Point a SOCKS5 client at the tunnel. It stays open until you log out or stop using this page for {{ (company.sessions.idle_seconds / 60)|int }} minutes.</p>
+<table><tr><th>Server</th><td><code>{{ tunnel.server }}</code></td></tr><tr><th>User</th><td><code>{{ tunnel.user }}</code></td></tr><tr><th>Key</th><td><code>{{ tunnel.key }}</code></td></tr></table>
+<h2>Example</h2><pre>curl -k --proxy-user {{ tunnel.user }}:{{ tunnel.key }} --socks5-hostname {{ tunnel.server }} https://intra01.{{ domain }}/</pre></div>
+{% endblock %}

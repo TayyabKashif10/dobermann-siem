@@ -1,0 +1,37 @@
+{% extends "base.html" %}
+{% block main %}
+{% if note %}<p class="note" role="status">{{ note }}</p>{% endif %}
+{% if view == 'home' %}
+<h1>Good to see you, {{ user.name.split()[0] }}</h1>
+<div class="card"><h2 style="margin-top:0">This week</h2><ul><li>Hull depot stock count is on Thursday. Please move vans by 07:00.</li><li>The security policies have been updated. <a href="/policies">Read them here</a>.</li><li>Never share your password. The helpdesk will not ask for it.</li></ul></div>
+<p>Your roles: {{ user.roles|sort|join(', ') }}. <a href="/password">Change your password</a></p>
+{% elif view == 'people' %}
+<h1>People</h1><form class="row card"><div><label for="q">Name, department or job</label><input id="q" name="q" value="{{ q }}"></div><button>Search</button></form>
+<div class="scroll"><table><tr><th>Name</th><th>Job</th><th>Department</th><th>E-mail</th><th>Phone</th></tr>{% for u in staff %}<tr><td>{{ u.name }}</td><td>{{ u.title }}</td><td>{{ u.dept }}</td><td>{{ u.email }}</td><td>{{ u.phone }}</td></tr>{% else %}<tr><td colspan="5">Nobody matches. Try a department such as finance.</td></tr>{% endfor %}</table></div>
+{% elif view == 'policies' %}
+<h1>Security policies</h1>
+{% for d in documents %}<section class="card" id="{{ d.id }}"><h2 style="margin-top:0">{{ d.id }} {{ d.title }}</h2><p class="muted">{{ 'Enforced by our systems' if d.kind == 'enforced' else 'Written policy, not enforced by systems' }}</p><div style="white-space:pre-line;max-width:80ch">{{ d.body }}</div></section>{% endfor %}
+{% elif view == 'record' %}
+<h1>{{ record.name }}</h1>
+<div class="card"><p>{{ record.title }}, {{ record.department }}. Manager: {{ record.manager or 'none' }}. Started {{ record.started }}.</p><p>Home city: {{ record.home_city }}. Emergency contact: {{ record.emergency_contact }}.</p>
+{% if pay %}<p>Salary: {{ pay.salary|money }}. Account: {{ pay.bank_account }}. Tax code: {{ pay.tax_code }}.</p>{% endif %}</div>
+<h2>Leave</h2><div class="scroll"><table><tr><th>First day</th><th>Last day</th><th>Reason</th><th>Status</th></tr>{% for l in leave %}<tr><td>{{ l.first_day }}</td><td>{{ l.last_day }}</td><td>{{ l.reason }}</td><td>{{ l.status }}</td></tr>{% else %}<tr><td colspan="4">No leave requested.</td></tr>{% endfor %}</table></div>
+{% if mine %}<h2>Request leave</h2><form method="post" action="/leave" class="row card"><div><label for="first">First day</label><input id="first" type="date" name="first" required></div><div><label for="last">Last day</label><input id="last" type="date" name="last" required></div><div><label for="reason">Reason</label><input id="reason" name="reason"></div><button>Request leave</button></form>{% endif %}
+{% elif view == 'hr' %}
+<h1>HR</h1>{% if pending %}<h2>Waiting for your decision</h2><div class="scroll"><table>{% for l in pending %}<tr><td>{{ l.name }}</td><td>{{ l.first_day }} to {{ l.last_day }}</td><td>{{ l.reason }}</td><td><form method="post" action="/leave/decide"><input type="hidden" name="id" value="{{ l.id }}"><button name="decision" value="approve">Approve</button><button class="plain" name="decision" value="decline">Decline</button></form></td></tr>{% endfor %}</table></div>{% endif %}
+<h2>Records</h2><div class="scroll"><table><tr><th>Name</th><th>Department</th><th>Job</th><th>Status</th></tr>{% for p in people %}<tr><td><a href="/hr/{{ p.username }}">{{ p.name }}</a></td><td>{{ p.department }}</td><td>{{ p.title }}</td><td>{{ p.status }}</td></tr>{% endfor %}</table></div>
+{% elif view == 'documents' %}
+<h1>Documents</h1><form method="post" enctype="multipart/form-data" class="row card"><div><label for="file">Share a file with everyone</label><input id="file" type="file" name="file" required></div><button>Upload</button></form>
+<div class="scroll"><table><tr><th>File</th><th>Size</th><th>Uploaded by</th><th>When</th></tr>{% for f in files %}<tr><td><a href="/uploads/{{ f.name }}">{{ f.name }}</a></td><td>{{ f.size }}</td><td>{{ f.owner }}</td><td>{{ f.mtime|when }}</td></tr>{% else %}<tr><td colspan="4">Nothing has been shared yet.</td></tr>{% endfor %}</table></div>
+{% elif view == 'helpdesk' %}
+<h1>Accounts</h1><form class="row card"><div><label for="q">User name or name</label><input id="q" name="q" value="{{ q }}"></div><button>Search</button></form>
+<h2>{{ 'Results' if q else 'Locked or inactive accounts' }}</h2>
+<div class="scroll"><table><tr><th>User</th><th>Name</th><th>Kind</th><th>Roles</th><th>State</th>{% if may_change %}<th>Unlock</th><th>Set a password</th>{% endif %}</tr>
+{% for u in accounts %}<tr><td>{{ u.username }}</td><td>{{ u.name }}</td><td>{{ u.kind }}</td><td>{{ u.roles|sort|join(', ') }}</td><td>{{ 'disabled' if u.disabled else 'locked' if u.locked() else 'active' if u.active() else 'expired' }}</td>
+{% if may_change %}<td><form method="post"><input type="hidden" name="username" value="{{ u.username }}"><button name="action" value="unlock">Unlock</button></form></td><td><form method="post"><input type="hidden" name="username" value="{{ u.username }}"><input name="password" aria-label="New password for {{ u.username }}" required><button name="action" value="reset">Set</button></form></td>{% endif %}</tr>{% else %}<tr><td colspan="7">No accounts to show.</td></tr>{% endfor %}</table></div>
+{% if findings is not none %}<h2>Policy audit</h2><div class="scroll"><table><tr><th>Check</th><th>Subject</th><th>Detail</th><th>Policy</th></tr>{% for f in findings %}<tr><td>{{ f.check }}</td><td>{{ f.subject }}</td><td>{{ f.detail }}</td><td>{{ f.policy }}</td></tr>{% endfor %}</table></div>{% endif %}
+{% elif view == 'password' %}
+<div class="card" style="max-width:480px"><h1>Change your password</h1><p>Use at least {{ rules.min_length }} characters from {{ rules.min_character_classes }} of: lower case, upper case, digits, symbols. Your last {{ rules.history }} passwords cannot be reused.</p>
+<form method="post"><p><label for="username">User name</label><input id="username" name="username" value="{{ user.username if user else '' }}" required></p><p><label for="old">Current password</label><input id="old" type="password" name="old" required></p><p><label for="new">New password</label><input id="new" type="password" name="new" required></p><button>Change password</button></form></div>
+{% endif %}
+{% endblock %}

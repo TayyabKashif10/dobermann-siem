@@ -1,0 +1,19 @@
+{% extends "base.html" %}
+{% block main %}
+{% if note %}<p class="note" role="status">{{ note }}</p>{% endif %}
+{% if view == 'home' %}
+<h1>Overview</h1>{% if counts %}<div class="tiles">{% for label, key, n in counts %}<a href="/m/{{ key }}">{{ label }}<strong>{{ n }}</strong></a>{% endfor %}</div>{% else %}<p>Your role has no ERP modules. Ask your manager if you need one.</p>{% endif %}
+{% elif view == 'module' %}
+<h1>{{ heading }}</h1>
+<form class="row card"><div><label for="q">Find</label><input id="q" name="q" value="{{ q }}"></div><button>Search</button></form>
+{% if key == 'orders' and may_edit %}<form method="post" action="/orders/new" class="row card"><div><label for="customer">Customer</label><input id="customer" name="customer" required></div><div><label for="service">Service</label><select id="service" name="service"><option>standard<option>overnight<option>cold chain</select></div><div><label for="pallets">Pallets</label><input id="pallets" name="pallets" type="number" min="1" value="1"></div><button>Create order</button></form>{% endif %}
+{% if key == 'payments' and may_create %}<form method="post" action="/payments/new" class="row card"><div><label for="supplier">Supplier</label><select id="supplier" name="supplier">{% for s in suppliers %}<option>{{ s.name }}</option>{% endfor %}</select></div><div><label for="amount">Amount in pounds</label><input id="amount" name="amount" type="number" min="1" required></div><button>Create payment</button></form>{% endif %}
+<div class="scroll"><table><tr>{% for c in columns %}<th>{{ c|replace('_',' ')|capitalize }}</th>{% endfor %}{% if may_edit or (key == 'payments' and may_approve) %}<th>Change</th>{% endif %}</tr>
+{% for r in rows %}<tr>{% for c in columns %}<td>{% if c == 'amount' %}{{ r[c]|money }}{% else %}{{ r[c] if r[c] is not none else '' }}{% endif %}</td>{% endfor %}
+{% if key == 'payments' and may_approve %}<td>{% if r.status == 'pending' %}<form method="post" action="/payments/approve"><button name="id" value="{{ r.id }}">Approve</button></form>{% endif %}</td>
+{% elif may_edit %}<td><form method="post" action="/m/{{ key }}/update"><input type="hidden" name="id" value="{{ r.id }}">{% if states %}<select name="value" aria-label="New status">{% for s in states %}<option{% if s == r.status %} selected{% endif %}>{{ s }}</option>{% endfor %}</select>{% else %}<input name="value" type="number" min="0" value="{{ r.quantity }}" aria-label="Quantity">{% endif %}<button>Save</button></form></td>{% endif %}</tr>
+{% else %}<tr><td colspan="9">Nothing matches.</td></tr>{% endfor %}</table></div>
+{% elif view == 'diagnostics' %}
+<h1>Carrier link check</h1><form method="post" class="row card"><div><label for="host">Host name or address</label><input id="host" name="host" value="{{ target }}" placeholder="db01" required></div><button>Ping</button></form>{% if output %}<pre>{{ output }}</pre>{% endif %}
+{% endif %}
+{% endblock %}
