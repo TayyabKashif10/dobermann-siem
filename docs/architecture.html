@@ -1,0 +1,163 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width">
+<title>Brackenfield architecture</title>
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#fff,#0e1116);--ink:light-dark(#111,#f1f3f5);--dim:light-dark(#5a6068,#a3abb5);--line:light-dark(#c9ced4,#3a424d);--zone:light-dark(#f1f3f5,#171c23);--card:light-dark(#fff,#0e1116);--use:light-dark(#0a4fe0,#2f6bff);--open:light-dark(#00733f,#00804a);--route:light-dark(#e6261f,#ff5a4f)}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 "Segoe UI",system-ui,sans-serif}
+main{max-width:1280px;margin:auto;padding:28px 20px 60px}
+h1{font-size:clamp(30px,4vw,42px);line-height:1.08;margin:0 0 8px}h2{font-size:25px;margin:44px 0 8px}
+p{max-width:75ch;margin:0 0 14px}
+.pick{display:flex;flex-wrap:wrap;gap:8px;margin:18px 0 12px}
+button,select{font:inherit;min-height:44px;padding:6px 14px;border:2px solid var(--line);border-radius:8px;background:var(--card);color:var(--ink);cursor:pointer}
+button[aria-pressed=true]{background:var(--ink);color:var(--bg);border-color:var(--ink)}
+:focus-visible{outline:3px solid var(--route);outline-offset:2px}
+.key{display:flex;flex-wrap:wrap;gap:6px 20px;font-size:14px;margin:12px 0}.key i{display:inline-block;width:26px;height:15px;border-radius:4px;vertical-align:-2px;margin-right:7px;border:1.5px solid transparent}
+.scroll{overflow-x:auto}figure{margin:0}figcaption{color:var(--dim);font-size:14px;margin-top:8px}
+svg{display:block;width:100%;min-width:1000px;height:auto;font-family:inherit}svg.small{min-width:760px;max-width:1000px}
+table{border-collapse:collapse;width:100%;min-width:680px;font-size:15px}th,td{text-align:left;vertical-align:top;padding:8px 14px 8px 0;border-bottom:1px solid var(--line)}th{color:var(--dim);font-weight:600}
+[hidden]{display:none!important}
+</style></head><body><main>
+<h1>Brackenfield Logistics: who can reach what</h1>
+<p>Pick a kind of user. The map shows every system and interface, and marks what that user can use, where they are turned away at login, and what the firewall blocks.</p>
+<div class="pick" id="who" role="group" aria-label="Kind of user"></div>
+<label id="deptbox">Department <select id="dept"></select></label>
+<p id="intro" aria-live="polite" style="margin-top:14px"></p>
+<div class="key" id="key"></div>
+<figure><div class="scroll"><svg id="map" viewBox="0 0 1240 880" role="img" aria-label="Map of network zones, hosts and interfaces, marked for the chosen user. The table below lists the same access as text."></svg></div>
+<figcaption>Red lines are the network routes this user takes. Traffic between zones with no matching firewall rule is dropped.</figcaption></figure>
+<h2 id="listhead"></h2>
+<div class="scroll"><table><thead><tr><th>Interface</th><th>Address</th><th>Reached</th><th>What they can do</th></tr></thead><tbody id="list"></tbody></table></div>
+<h2>What each department adds</h2>
+<p>All employees share the same basic access. Their department decides which ERP modules, databases and shared folder they get.</p>
+<div class="scroll"><table><thead><tr><th>Department</th><th>ERP modules</th><th>Database on db01</th><th>Own share</th></tr></thead><tbody id="depts"></tbody></table></div>
+<h2>Extra duties</h2>
+<div class="scroll"><table><tbody>
+<tr><th>Department manager</th><td>Approves leave and views HR records for their own team, on the intranet.</td></tr>
+<tr><th>Finance manager</th><td>Approves payments in the ERP but cannot create them. Finance staff create them but cannot approve.</td></tr>
+<tr><th>Helpdesk technician</th><td>Views accounts, and resets or unlocks standard ones, on the intranet.</td></tr>
+</tbody></table></div>
+<h2>How the systems use each other</h2>
+<figure><div class="scroll"><svg id="back" class="small" viewBox="0 0 1000 400" role="img" aria-label="Web applications connect to databases, the session cache, mail and workstations"></svg></div>
+<figcaption>Each web app has its own service account on db01. Staff logins on every system are checked against the company directory, which dc01 also serves over LDAP.</figcaption></figure>
+<p style="margin-top:36px;color:var(--dim);font-size:14px">Drawn from company.yaml and policies.yaml as of 25 December 2026. This page is a snapshot and does not update when those files or the live firewall rules change. It shows access granted by role; known gaps are noted only where they open an interface, and the full list is in <a href="WEAKNESSES.md" style="color:inherit">WEAKNESSES.md</a>.</p>
+</main><script>
+{
+const $=i=>document.getElementById(i);
+// host: [ip, role, [[interface id, label, port]]]
+const H={
+web01:['127.10.10.10','Website, customer portal',[['web','Website + portal','80, 443'],['ssh-web01','SSH','22']]],
+api01:['127.10.10.20','Customer REST API',[['api','REST API','443'],['ssh-api01','SSH','22']]],
+vpn01:['127.10.10.30','VPN gateway',[['vpn','VPN login page','443'],['tunnel','VPN tunnel (SOCKS)','1080'],['ssh-vpn01','SSH','22']]],
+mail01:['127.10.10.40','Mail server',[['webmail','Webmail','80, 443'],['smtp','SMTP','25'],['ssh-mail01','SSH','22']]],
+dc01:['127.10.20.10','Directory and DNS',[['ldap','LDAP','389'],['dns','DNS','53'],['ssh-dc01','SSH','22']]],
+db01:['127.10.20.20','Databases',[['pg','PostgreSQL','5432'],['ssh-db01','SSH','22']]],
+files01:['127.10.20.30','File shares',[['smb','File shares','4450'],['ftp','FTP','21'],['ssh-files01','SSH','22']]],
+intra01:['127.10.20.40','Staff intranet',[['intra','Intranet','80, 443'],['ssh-intra01','SSH','22']]],
+erp01:['127.10.20.50','ERP',[['erp','ERP web app','80, 443'],['ssh-erp01','SSH','22']]],
+cache01:['127.10.20.60','Session cache',[['redis','Redis','6379'],['ssh-cache01','SSH','22']]],
+backup01:['127.10.20.70','Backups',[['ssh-backup01','SSH','22']]],
+rdgw01:['127.10.20.80','Remote desktop gateway',[['rdweb','Desktop in browser','443'],['rdp-gw','RDP','3389']]],
+jump01:['127.10.30.10','Jump host',[['ssh-jump01','SSH','22']]],
+fw01:['127.10.30.1','Firewall',[['fwadmin','Web admin','443'],['tel-fw','Telnet','23']]],
+sw01:['127.10.30.2','Core switch',[['tel-sw','Telnet','23']]],
+staff:['127.10.40.10 onwards','120 employee PCs',[['rdp-ws','RDP','3389']]],
+prn01:['127.10.40.250','Office printer',[['prn','Raw printing','9100'],['prnweb','Status page','80']]]};
+const all=Object.values(H).flatMap(h=>h[2].map(i=>i[0])),ssh=all.filter(i=>i.startsWith('ssh-'));
+const PUB=['web','api','vpn','tunnel','webmail','smtp'],SRV=['ldap','dns','pg','smb','ftp','intra','erp','rdweb','ssh-jump01'];
+const VPN=[...PUB,...SRV],WS=[...VPN,'prn','prnweb'];
+const JUMP=[...ssh,'redis','rdp-gw','rdp-ws','fwadmin','tel-fw','tel-sw'];
+const D={
+Operations:['Orders and vehicles (edit), inventory (view)','customers: read and write shipments','operations'],
+Warehouse:['Inventory (edit), orders (view)','erp: read inventory','warehouse'],
+Sales:['Orders (edit), customers (view)','customers: read customers and shipments, read and write quotes','sales'],
+Finance:['Invoices (edit), payments (view, create)','erp: read invoices, payments, suppliers','finance'],
+'Human resources':['None','hr: read everything, write employees and leave requests','hr'],
+'Customer support':['Orders and customers (view)','customers: read customers and shipments','support'],
+IT:['None','None','it']};
+// open = usable without a login
+const pub={web:['open','Browse, track shipments, send the contact form'],api:['open','Health check only; everything else needs a customer login'],smtp:['open','Send mail to company addresses']};
+const lan={dns:['open','Look up company names'],ftp:['open','Anonymous area only (known gap W-09)']};
+const prn={prn:['open','Print'],prnweb:['open','See printer status and recent jobs']};
+const cache={redis:['open','Full access, because no password is set (known gap W-10)']};
+const u=t=>['use',t];
+const emp=d=>({...pub,...lan,webmail:u('Read and send mail'),smtp:u('Send mail; a login is available but not required for company addresses'),
+vpn:u('Log in with a one-time code when away from the office'),tunnel:u('Carries traffic after the VPN login'),
+ldap:u('Search the staff directory'),smb:u(`Read public; read and write projects and ${D[d][2]}`),ftp:u('The same shares as the file server'),
+intra:u({'Human resources':'Own record, leave, documents, policies, and all HR records',IT:'Own record, leave, documents, policies, and account details'}[d]||'Own record, leave, documents, policies'),
+erp:u((D[d][0]=='None'?'':D[d][0]+'; ')+'diagnostics page'),rdweb:u('Open their own workstation'),
+'rdp-ws':u('Their own workstation only, through rdgw01'),...(D[d][1]=='None'?{}:{pg:u(D[d][1])})});
+const mfa=' One-time code required.';
+const P={
+visitor:{n:'Visitor',at:'net',reach:PUB,r:['net-dmz'],t:'Anyone on the internet without an account. Only the four public servers answer.',a:()=>pub},
+customer:{n:'Customer',at:'net',reach:PUB,r:['net-dmz'],t:'A freight customer with a portal account. Customer accounts are separate from staff accounts.',a:()=>({...pub,web:u('Portal: own details and shipments'),api:u('List and book shipments, request quotes, with a token or API key')})},
+employee:{n:'Employee in the office',at:'ws',reach:WS,r:['ws-dmz','ws-srv','gw-ws'],t:'Works from an assigned workstation with one company login.',dept:1,a:d=>({...emp(d),...prn})},
+remote:{n:'Employee working remotely',at:'net',reach:VPN,vpn:1,r:['net-dmz','vpn-srv','gw-ws'],t:'Logs in to the VPN with a one-time code, then reaches the office systems, except the printer.',dept:1,a:emp},
+contractor:{n:'Contractor',at:'net',reach:[...VPN,...JUMP],vpn:1,jump:1,r:['net-dmz','vpn-srv','vpn-mgt','mgt-srv'],t:'An outside vendor with a limited account. Contractors are exempt from the VPN one-time code, although that exception ended on 30 June 2026.',a:()=>({...pub,...lan,...cache,webmail:u('Read and send mail'),smtp:u('Send mail'),vpn:u('Log in with a password only (known gap W-06)'),tunnel:u('Carries traffic after the VPN login'),smb:u('Read the projects share'),'ssh-jump01':u('Log in to the jump host')})},
+sysadmin:{n:'System admin',at:'ws',reach:[...WS,...JUMP],jump:1,r:['ws-dmz','ws-srv','ws-mgt','mgt-srv','mgt-dmz','mgt-ws'],t:'A separate adm- account used only for administration. It has no mail, intranet or ERP; the same person uses their employee account for those.',a:()=>({...pub,...lan,...prn,...cache,...Object.fromEntries(ssh.map(i=>[i,u('Shell with sudo.'+mfa)])),'rdp-gw':u('Remote desktop.'+mfa),'rdp-ws':u('Any workstation.'+mfa)})},
+netadmin:{n:'Network admin',at:'ws',reach:[...WS,...JUMP],jump:1,r:['ws-dmz','ws-srv','ws-mgt','mgt-srv'],t:'A separate adm- account for the firewall and switch.',a:()=>({...pub,...lan,...prn,...cache,'ssh-jump01':u('Log in to the jump host.'+mfa),fwadmin:u('View and change firewall rules.'+mfa),'tel-fw':u('Configure the firewall.'+mfa),'tel-sw':u('Configure the switch.'+mfa)})},
+dba:{n:'Database admin',at:'ws',reach:[...WS,...JUMP],jump:1,r:['ws-dmz','ws-srv','ws-mgt','mgt-srv'],t:'A separate adm- account for databases. Payroll is explicitly denied.',a:()=>({...pub,...lan,...prn,...cache,pg:u('Administer all databases, except payroll data.'+mfa),'ssh-jump01':u('Log in to the jump host.'+mfa),'ssh-db01':u('Shell with sudo.'+mfa)})},
+analyst:{n:'Security analyst',at:'ws',reach:[...WS,...JUMP],jump:1,r:['ws-dmz','ws-srv','ws-mgt','mgt-srv','mgt-dmz','gw-ws'],t:'An IT employee who can also read logs on every Linux server. Uses the ordinary employee account.',a:()=>({...emp('IT'),...prn,...cache,intra:u('Employee pages, account details and the policy audit'),...Object.fromEntries(ssh.map(i=>[i,u('Read logs, no sudo')])),fwadmin:u('View rules, cannot change them')})},
+operator:{n:'Lab operator (you)',at:'pc',reach:all,op:1,r:[],t:'Direct connections from this PC skip the firewall, so every interface answers. The console at http://127.0.0.1:8900 controls the hosts and shows logs. Systems that need a login still need a lab account.',a:()=>({...Object.fromEntries(all.map(i=>[i,u('Reachable; log in with a lab account')])),...pub,...lan,...prn,...cache,ftp:['open','Anonymous area, or log in with a lab account']})}};
+let who='employee',dept='Operations';
+const T=(x,y,s,o='')=>`<text x="${x}" y="${y}" fill="var(--ink)" font-size="13" ${o}>${s}</text>`;
+const box=(x,y,w,h,o='')=>`<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="8" ${o}/>`;
+const height=n=>50+H[n][2].length*28;
+const state=(p,a,i)=>a[i]?a[i][0]:p.reach.includes(i)?'refused':'blocked';
+const S={use:['fill="var(--use)"','#fff'],open:['fill="var(--open)"','#fff'],refused:['fill="none" stroke="var(--ink)" stroke-dasharray="4 3"','var(--ink)'],blocked:['fill="var(--zone)"','var(--dim)']};
+function host(n,x,y,w,p,a){
+ const [,role,is]=H[n];
+ return box(x,y,w,height(n),'fill="var(--card)" stroke="var(--line)"')+T(x+10,y+19,n=='staff'?'Workstations':n,'font-weight="700" font-size="14"')+T(x+10,y+36,role,'style="fill:var(--dim)" font-size="12"')
+ +is.map(([id,l,port],k)=>{const [r,c]=S[state(p,a,id)],yy=y+44+k*28;return box(x+7,yy,w-14,24,r)+T(x+14,yy+16.5,l,`style="fill:${c}"`)+T(x+w-14,yy+16.5,port,`style="fill:${c}" text-anchor="end"`)}).join('');
+}
+function zone(x,y,w,h,name,net,here){return box(x,y,w,h,`fill="var(--zone)" stroke="${here?'var(--route)':'var(--line)'}" stroke-width="${here?3:1}"`)+T(x+14,y+24,name,'font-weight="700" font-size="16"')+T(x+w-14,y+24,here?'starts here':net,`text-anchor="end" style="fill:var(${here?'--route':'--dim'})" font-weight="${here?700:400}"`)}
+function stack(ns,x,y,w,p,a){return ns.map(n=>{const s=host(n,x,y,w,p,a);y+=height(n)+12;return s}).join('')}
+// route: path, label, label x, y
+const R={
+'net-dmz':['M196 150H250','',0,0],
+'ws-dmz':['M395 690V610','Public services',405,654],
+'vpn-srv':['M540 330H700','VPN: staff services',620,320],
+'ws-srv':['M540 760H575V420H700','Staff services',638,410],
+'vpn-mgt':['M540 520H612V730H700','VPN: SSH',662,721],
+'ws-mgt':['M540 800H700','SSH to jump01',604,791],
+'mgt-ws':['M700 850H540','RDP from jump01',620,841],
+'mgt-srv':['M1100 690V610','Administration',1110,654],
+'mgt-dmz':['M740 690V650H500V610','SSH from jump01',590,643],
+'gw-ws':['M700 580H655V840H540','RDP via rdgw01',598,831]};
+function draw(){
+ const p=P[who],a=p.a(p.dept?dept:'IT');
+ $('deptbox').hidden=!p.dept;$('intro').textContent=p.t;
+ document.querySelectorAll('#who button').forEach(b=>b.setAttribute('aria-pressed',b.dataset.k==who));
+ const count=s=>all.filter(i=>state(p,a,i)==s).length;
+ $('key').innerHTML=[['use','Can log in and use','background:var(--use)'],['open','Open without a login','background:var(--open)'],['refused','Answers, but login is refused','border:1.5px dashed var(--ink)'],['blocked','Blocked by the firewall','background:var(--zone);border-color:var(--line)']].map(([s,l,c])=>`<span><i style="${c}"></i>${p.op&&s=='use'?'Reachable, needs a lab account':l}: <b>${count(s)}</b></span>`).join('');
+ let s='<defs><marker id="ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="5" markerHeight="5" orient="auto"><path d="M0 0L10 5L0 10z" fill="var(--route)"/></marker></defs>';
+ s+=zone(16,20,180,230,'Internet','',0)+['Visitors','Customers','Remote employees','Contractors'].map((t,i)=>T(30,76+i*28,t)).join('');
+ if(p.at=='net')s+=box(16,20,180,230,'fill="none" stroke="var(--route)" stroke-width="3"')+T(30,226,'starts here','style="fill:var(--route)" font-weight="700"');
+ s+=box(16,290,180,130,`fill="var(--zone)" stroke="var(${p.op?'--route':'--line'})" stroke-width="${p.op?3:1}"`)+T(30,314,'This PC','font-weight="700" font-size="16"')+T(30,340,'Operator console')+T(30,360,'127.0.0.1:8900')+T(30,390,p.op?'starts here':'Skips the firewall',`style="fill:var(${p.op?'--route':'--dim'})"`);
+ s+=zone(250,20,290,590,'DMZ','127.10.10.x')+stack(['web01','api01','vpn01','mail01'],262,62,266,p,a);
+ s+=zone(700,20,524,590,'Servers','127.10.20.x')+stack(['dc01','db01','files01','intra01'],712,62,244,p,a)+stack(['erp01','cache01','backup01','rdgw01'],968,62,244,p,a);
+ s+=zone(16,690,524,176,'Workstations','127.10.40.x',p.at=='ws')+host('staff',30,732,240,p,a)+host('prn01',284,732,242,p,a);
+ s+=zone(700,690,524,176,'Management','127.10.30.x')+host('jump01',712,732,160,p,a)+host('fw01',882,732,160,p,a)+host('sw01',1052,732,160,p,a);
+ s+=p.r.map(k=>{const [d,l,x,y]=R[k],left=['ws-dmz','mgt-srv'].includes(k);return `<path d="${d}" fill="none" stroke="var(--route)" stroke-width="3" stroke-linejoin="round" marker-end="url(#ar)"/>`+T(x,y,l,`font-size="12" text-anchor="${left?'start':'middle'}" stroke="var(--bg)" stroke-width="5" paint-order="stroke"`)}).join('');
+ $('map').innerHTML=s;
+ $('listhead').textContent=`What the ${p.op?'lab operator':p.n.toLowerCase()} can use`;
+ const via=i=>p.op?'Directly':i=='rdp-ws'&&a[i][1].includes('rdgw01')?'Through rdgw01':PUB.includes(i)?'Directly':JUMP.includes(i)&&i!='ssh-jump01'?(p.vpn?'VPN, then jump01':'Through jump01'):p.vpn?'Through the VPN':'Directly';
+ $('list').innerHTML=Object.entries(H).flatMap(([n,[ip,,is]])=>is.filter(([i])=>a[i]).map(([i,l,port])=>`<tr><td><b>${l}</b> on ${n=='staff'?'workstations':n}</td><td>${ip}<br>port ${port}</td><td>${via(i)}</td><td>${a[i][1]}${a[i][0]=='open'?' <span style="color:var(--dim)">(no login)</span>':''}</td></tr>`)).join('');
+}
+$('who').innerHTML=Object.entries(P).map(([k,p])=>`<button data-k="${k}">${p.n}</button>`).join('');
+$('dept').innerHTML=Object.keys(D).map(d=>`<option>${d}</option>`).join('');
+$('depts').innerHTML=Object.entries(D).map(([d,v])=>`<tr><td><b>${d}</b></td>${v.map(t=>`<td>${t}</td>`).join('')}</tr>`).join('');
+$('who').onclick=e=>{const k=e.target.dataset.k;if(k){who=k;location.hash=k}};
+$('dept').onchange=e=>{dept=e.target.value;draw()};
+const go=()=>{const k=location.hash.slice(1);if(Object.hasOwn(P,k))who=k;draw()};
+addEventListener('hashchange',go);go();
+// system-to-system links
+const N=(x,y,h,n,t)=>box(x,y,200,h,'fill="var(--zone)" stroke="var(--line)"')+T(x+14,y+24,n,'font-weight="700" font-size="15"')+T(x+14,y+43,t,'style="fill:var(--dim)"');
+const L=(x1,y1,x2,y2,t)=>`<path d="M${x1} ${y1}L${x2} ${y2}" stroke="var(--use)" stroke-width="2.5" marker-end="url(#a2)"/>`+T((x1+x2)/2,(y1+y2)/2-8,t,'text-anchor="middle" stroke="var(--bg)" stroke-width="5" paint-order="stroke"');
+$('back').innerHTML='<defs><marker id="a2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="5" markerHeight="5" orient="auto"><path d="M0 0L10 5L0 10z" fill="var(--use)"/></marker></defs>'
++N(10,10,300,'db01','PostgreSQL 5432')+[['intra01','Intranet',10],['erp01','ERP',90],['api01','REST API',170],['web01','Website, portal',250],['rdgw01','Desktop in browser',330]].map(([n,t,y])=>N(400,y,60,n,t)).join('')
++N(790,170,60,'cache01','Redis 6379')+N(790,250,60,'mail01','SMTP 25')+N(790,330,60,'Workstations','RDP 3389')
++L(400,40,210,40,'hr · svc_intranet')+L(400,120,210,120,'erp · svc_erp')+L(400,200,210,200,'customers · svc_api')+L(400,280,210,280,'customers · svc_web')
++L(600,195,790,195,'API tokens')+L(600,262,790,222,'Portal sessions')+L(600,290,790,290,'Contact form')+L(600,360,790,360,'Desktop session');
+}
+</script></body></html>

@@ -89,10 +89,13 @@ class ErpService(WebService):
         supplier, amount = str(form.get("supplier", "")), int(form.get("amount") or 0)
         if amount <= 0 or not await self.rows("SELECT id FROM suppliers WHERE name = ?", supplier):
             raise back(request, "/m/payments", "Choose a supplier and an amount.")
-        await self.rows("INSERT INTO payments(supplier, amount, reference, status, created_by, created) VALUES(?, ?, ?, 'pending', ?, ?)",
-                        supplier, amount, f"PAY-{int(time.time()) % 1000000}", request["user"].username, time.strftime("%Y-%m-%d"))
+        created = await self.rows("INSERT INTO payments(supplier, amount, reference, status, created_by, created) "
+                                  "VALUES(?, ?, ?, 'pending', ?, ?) RETURNING id",
+                                  supplier, amount, f"PAY-{int(time.time()) % 1000000}", request["user"].username, time.strftime("%Y-%m-%d"))
         self.log(f"payment created supplier={supplier!r} amount={amount} user={request['user'].username}")
-        raise back(request, "/m/payments", "Payment created. A finance approver must release it.")
+        answer = back(request, "/m/payments", "Payment created. A finance approver must release it.")
+        answer.headers["Location"] += f"#payment-{created[0]['id']}"
+        raise answer
 
     @signed_in
     async def approve_payment(self, request):

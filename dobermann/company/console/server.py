@@ -7,21 +7,24 @@ import time
 
 from aiohttp import web
 
-from ..core.settings import PACKAGE
+from ..exercises import Busy, Exercises
 from ..webapps.base import ENV
 
 
 class Console:
     def __init__(self, company) -> None:
         self.company = company
+        self.exercises = Exercises(company)
         self.runner: web.AppRunner | None = None
 
     async def start(self) -> None:
-        app = web.Application()
+        app = web.Application(client_max_size=4096)
         app.router.add_get("/", self.index)
         app.router.add_get("/api/state", self.state)
         app.router.add_post("/api/host/{name}/{action}", self.host_action)
         app.router.add_get("/api/logs/{host}", self.logs)
+        app.router.add_get("/api/exercises", self.exercise_catalog)
+        app.router.add_post("/api/exercises/run", self.run_exercise)
         self.runner = web.AppRunner(app, access_log=None, handle_signals=False)
         await self.runner.setup()
         site = web.TCPSite(self.runner, "127.0.0.1", self.company.settings.console_port)
@@ -38,6 +41,30 @@ class Console:
 
     async def index(self, request):
         return web.Response(text=ENV.get_template("console.html").render(company=self.company, domain=self.company.domain), content_type="text/html")
+
+    def exercise_origin(self, request) -> bool:
+        port = self.company.settings.console_port
+        return (request.host in (f"127.0.0.1:{port}", f"localhost:{port}")
+                and request.headers.get("Origin", f"http://{request.host}") == f"http://{request.host}")
+
+    async def exercise_catalog(self, request):
+        if not self.exercise_origin(request):
+            raise web.HTTPForbidden()
+        return web.json_response(self.exercises.catalog(), headers={"Cache-Control": "no-store"})
+
+    async def run_exercise(self, request):
+        if not self.exercise_origin(request):
+            raise web.HTTPForbidden()
+        if request.content_type != "application/json":
+            raise web.HTTPUnsupportedMediaType()
+        try:
+            result = await self.exercises.run(await request.json())
+        except ValueError as error:
+            message = "Send a valid JSON selection." if isinstance(error, (json.JSONDecodeError, UnicodeError)) else str(error)
+            return web.json_response({"error": message}, status=400)
+        except Busy:
+            return web.json_response({"error": "Another exercise is already running."}, status=409)
+        return web.json_response(result, headers={"Cache-Control": "no-store"})
 
     async def state(self, request):
         c = self.company
