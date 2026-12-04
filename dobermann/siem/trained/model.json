@@ -1,0 +1,426 @@
+{
+ "mix": 0.65,
+ "cut": -0.3128543173254203,
+ "features": [
+  "evidence",
+  "strongest",
+  "second",
+  "third",
+  "notable_kinds",
+  "weak_sum",
+  "tactics",
+  "stage",
+  "climb",
+  "floor",
+  "novel",
+  "novel_sum",
+  "odd_order",
+  "odd_order_peak",
+  "sensitive",
+  "critical_reach",
+  "repeat",
+  "refused_share",
+  "succeeded",
+  "hosts",
+  "accounts",
+  "minutes",
+  "signals",
+  "t_discovery",
+  "t_initial-access",
+  "t_credential-access",
+  "t_execution",
+  "t_persistence",
+  "t_privilege-escalation",
+  "t_defense-evasion",
+  "t_lateral-movement",
+  "t_collection",
+  "t_command-and-control",
+  "t_exfiltration",
+  "t_impact",
+  "t_policy-violation",
+  "is_internet",
+  "is_vpn",
+  "is_admin",
+  "is_service",
+  "is_contractor",
+  "is_unknown",
+  "is_employee"
+ ],
+ "trained": "2026-12-25T10:46:10+00:00",
+ "measured": {
+  "held_out": {
+   "equal_error_rate": 0.017548280383898593,
+   "roc_area": 0.9977477922798397,
+   "missed": 0.006959869687546276,
+   "false_alarms": 0.03215847697453049,
+   "episodes": 22301
+  },
+  "families": {
+   "address_lookup": {
+    "hostile": false,
+    "error": 0.0,
+    "episodes": 491
+   },
+   "admin_gone_bad": {
+    "hostile": true,
+    "error": 0.06832298136645963,
+    "episodes": 161
+   },
+   "analyst_review": {
+    "hostile": false,
+    "error": 0.0,
+    "episodes": 525
+   },
+   "anonymous_file_drop": {
+    "hostile": true,
+    "error": 0.0,
+    "episodes": 169
+   },
+   "api_without_login": {
+    "hostile": true,
+    "error": 0.0,
+    "episodes": 174
+   },
+   "backup_key_theft": {
+    "hostile": true,
+    "error": 0.0,
+    "episodes": 174
+   },
+   "brute_force": {
+    "hostile": true,
+    "error": 0.03205128205128205,
+    "episodes": 156
+   },
+   "bulk_collection": {
+    "hostile": true,
+    "error": 0.005917159763313609,
+    "episodes": 169
+   },
+   "cache_robbery": {
+    "hostile": true,
+    "error": 0.019736842105263157,
+    "episodes": 152
+   },
+   "command_injection": {
+    "hostile": true,
+    "error": 0.0,
+    "episodes": 172
+   },
+   "contractor_visit": {
+    "hostile": false,
+    "error": 0.009765625,
+    "episodes": 512
+   },
+   "covering_tracks": {
+    "hostile": true,
+    "error": 0.0,
+    "episodes": 162
+   },
+   "customer_api": {
+    "hostile": false,
+    "error": 0.0,
+    "episodes": 477
+   },
+   "customer_credential_stuffing": {
+    "hostile": true,
+    "error": 0.0,
+    "episodes": 161
+   },
+   "customer_on_portal": {
+    "hostile": false,
+    "error": 0.0,
+    "episodes": 488
+   },
+   "database_care": {
+    "hostile": false,
+    "error": 0.0,
+    "episodes": 445
+   },
+   "database_robbery": {
+    "hostile": true,
+    "error": 0.0,
+    "episodes": 168
+   },
+   "department_ftp": {
+    "hostile": false,
+    "error": 0.002044989775051125,
+    "episodes": 489
+   },
+   "desktop_intruder": {
+    "hostile": true,
+    "error": 0.0,
+    "episodes": 165
+   },
+   "directory_harvest": {
+    "hostile": true,
+    "error": 0.08484848484848485,
+    "episodes": 165
+   },
+   "distributed_guessing": {
+    "hostile": true,
+    "error": 0.0,
+    "episodes": 167
+   },
+   "erp_shift": {
+    "hostile": false,
+    "error": 0.0,
+    "episodes": 461
+   },
+   "file_destruction": {
+    "hostile": true,
+    "error": 0.0,
+    "episodes": 171
+   },
+   "file_work": {
+    "hostile": false,
+    "error": 0.0020876826722338203,
+    "episodes": 479
+   },
+   "finance_run": {
+    "hostile": false,
+    "error": 0.052104208416833664,
+    "episodes": 499
+   },
+   "forbidden_fruit": {
+    "hostile": true,
+    "error": 0.0,
+    "episodes": 159
+   },
+   "forged_mail": {
+    "hostile": true,
+    "error": 0.0,
+    "episodes": 167
+   },
+   "fumbled_code": {
+    "hostile": false,
+    "error": 0.008888888888888889,
+    "episodes": 450
+   },
+   "helpdesk_call": {
+    "hostile": false,
+    "error": 0.029239766081871343,
+    "episodes": 513
+   },
+   "helpdesk_takeover": {
+    "hostile": true,
+    "error": 0.029585798816568046,
+    "episodes": 169
+   },
+   "home_worker": {
+    "hostile": false,
+    "error": 0.004158004158004158,
+    "episodes": 481
+   },
+   "hr_day": {
+    "hostile": false,
+    "error": 0.029106029106029108,
+    "episodes": 481
+   },
+   "incoming_mail": {
+    "hostile": false,
+    "error": 0.0,
+    "episodes": 477
+   },
+   "knocking_on_a_closed_door": {
+    "hostile": true,
+    "error": 0.0,
+    "episodes": 166
+   },
+   "leave_request": {
+    "hostile": false,
+    "error": 0.0,
+    "episodes": 483
+   },
+   "leaver_returns": {
+    "hostile": true,
+    "error": 0.0,
+    "episodes": 168
+   },
+   "looking_for_hidden_pages": {
+    "hostile": true,
+    "error": 0.0,
+    "episodes": 164
+   },
+   "manager_day": {
+    "hostile": false,
+    "error": 0.014462809917355372,
+    "episodes": 484
+   },
+   "mass_lockout": {
+    "hostile": true,
+    "error": 0.0,
+    "episodes": 162
+   },
+   "mistyped_password": {
+    "hostile": false,
+    "error": 0.005660377358490566,
+    "episodes": 530
+   },
+   "mistyped_password_at_home": {
+    "hostile": false,
+    "error": 0.02982107355864811,
+    "episodes": 503
+   },
+   "monitoring": {
+    "hostile": false,
+    "error": 0.0,
+    "episodes": 458
+   },
+   "name_server_recon": {
+    "hostile": true,
+    "error": 0.0,
+    "episodes": 166
+   },
+   "name_server_tunnel": {
+    "hostile": true,
+    "error": 0.0,
+    "episodes": 169
+   },
+   "network_care": {
+    "hostile": false,
+    "error": 0.450199203187251,
+    "episodes": 502
+   },
+   "network_devices": {
+    "hostile": true,
+    "error": 0.0,
+    "episodes": 175
+   },
+   "nightly_backup_check": {
+    "hostile": false,
+    "error": 0.12896825396825398,
+    "episodes": 504
+   },
+   "nosy_in_hr": {
+    "hostile": true,
+    "error": 0.0,
+    "episodes": 154
+   },
+   "odd_web_input": {
+    "hostile": true,
+    "error": 0.0,
+    "episodes": 166
+   },
+   "office_morning": {
+    "hostile": false,
+    "error": 0.0,
+    "episodes": 504
+   },
+   "one_time_code_abuse": {
+    "hostile": true,
+    "error": 0.0,
+    "episodes": 165
+   },
+   "own_desktop": {
+    "hostile": false,
+    "error": 0.08783783783783784,
+    "episodes": 444
+   },
+   "password_renewal": {
+    "hostile": false,
+    "error": 0.0,
+    "episodes": 498
+   },
+   "password_spray": {
+    "hostile": true,
+    "error": 0.0,
+    "episodes": 158
+   },
+   "payment_fraud": {
+    "hostile": true,
+    "error": 0.0,
+    "episodes": 166
+   },
+   "port_scan": {
+    "hostile": true,
+    "error": 0.0,
+    "episodes": 163
+   },
+   "print_something": {
+    "hostile": false,
+    "error": 0.0,
+    "episodes": 482
+   },
+   "reachability_check": {
+    "hostile": false,
+    "error": 0.0,
+    "episodes": 493
+   },
+   "reading_others_shipments": {
+    "hostile": true,
+    "error": 0.0,
+    "episodes": 159
+   },
+   "record_tampering": {
+    "hostile": true,
+    "error": 0.0,
+    "episodes": 160
+   },
+   "report_queries": {
+    "hostile": false,
+    "error": 0.0,
+    "episodes": 457
+   },
+   "search_engine": {
+    "hostile": false,
+    "error": 0.0,
+    "episodes": 494
+   },
+   "server_care": {
+    "hostile": false,
+    "error": 0.12277227722772277,
+    "episodes": 505
+   },
+   "service_account_abuse": {
+    "hostile": true,
+    "error": 0.039473684210526314,
+    "episodes": 152
+   },
+   "service_account_roams": {
+    "hostile": true,
+    "error": 0.011764705882352941,
+    "episodes": 170
+   },
+   "share_document": {
+    "hostile": false,
+    "error": 0.0,
+    "episodes": 436
+   },
+   "someone_elses_login": {
+    "hostile": true,
+    "error": 0.0,
+    "episodes": 162
+   },
+   "sql_injection": {
+    "hostile": true,
+    "error": 0.0,
+    "episodes": 160
+   },
+   "user_name_guessing": {
+    "hostile": true,
+    "error": 0.0,
+    "episodes": 161
+   },
+   "vpn_campaign": {
+    "hostile": true,
+    "error": 0.0,
+    "episodes": 175
+   },
+   "web_campaign": {
+    "hostile": true,
+    "error": 0.0,
+    "episodes": 171
+   },
+   "web_shell": {
+    "hostile": true,
+    "error": 0.0,
+    "episodes": 160
+   },
+   "website_visitor": {
+    "hostile": false,
+    "error": 0.02982107355864811,
+    "episodes": 503
+   }
+  }
+ }
+}
