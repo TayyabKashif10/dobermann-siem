@@ -7,10 +7,10 @@ A SIEM MVP, built layer by layer.
   protocols.
 - **Layer 2: collection and normalization** — gathers every host's logs and stores
   them as one kind of event.
-- **Layer 3: detection exercises** — runs live security checks and normal controls
-  through the company interfaces so future rules have repeatable test cases.
+- **Layer 3: attacks** — a dashboard that runs complete break-ins against the company,
+  step by step, over its real interfaces.
 - **Layer 4: the SIEM** — links events from all hosts into cases, scores them with rules
-  and machine learning, and raises incidents by priority.
+  and anomaly detection that learns only from normal work, raises incidents by priority, and cuts the attacker off.
 - **Layer 5: the dashboard** — live logs, incident analysis and printable reports.
 
 Everything stays inside this folder, and every listener binds only to `127.x.x.x`,
@@ -44,9 +44,7 @@ python -m venv .venv
 .venv/Scripts/python -m dobermann.company up
 ```
 
-Then open the **operator console** at <http://127.0.0.1:8900>: a live map of the
-company, host start/stop and network isolation, connections and sessions, firewall
-decisions, per-host logs, and the policy audit.
+This also serves the **attack dashboard** at <http://127.0.0.1:8900>.
 
 ### Acting as someone
 
@@ -73,7 +71,7 @@ Other commands: `vpn`, `rdp`, `smb`, `hosts`, `users`, `policy`. Run any with
 
 | Command | What it does |
 |---------|--------------|
-| `up [--quiet]` | Start the company and the console |
+| `up [--quiet]` | Start the company and the attack dashboard |
 | `reset` | Delete all state and rebuild from the fixed seed |
 | `hosts` | List hosts, addresses and services |
 | `users [who] [--passwords]` | List or inspect accounts |
@@ -117,22 +115,21 @@ python -m dobermann.collector search --ip 127.10.90.10 --raw
 - `siem-data/` contains whatever the logs contain, including passwords typed on
   command lines and session tokens. To start afresh, stop the collector and delete it.
 
-## Running detection exercises
+## Running attacks
 
-Start the company with `up --quiet` and run the collector in a second terminal.
-Open the operator console at <http://127.0.0.1:8900> and choose a case under
-**Detection exercises**, or choose an individual operation under **Freestyle**.
-Quiet mode makes it easier to find each run in the collected events.
+Start the company and, in a second terminal, the SIEM (below). Keep two pages open:
 
-The catalog contains nine expected detections and two normal controls. The
-console shows the expected evidence and the result of each live step. Look for
-the native events using `dobermann.collector search` by time, source, destination,
-or event type. Expected detection outcomes live in the exercise catalog. The
-company logs and collector events use their existing formats.
+- **Attacks**, <http://127.0.0.1:8900>: choose an attack and watch each step, with what the SIEM does beside it.
+- **SIEM**, <http://127.0.0.1:8901>: the incident appears here while the attack is still running.
 
-The file tests provision a harmless office relocation draft in the public share
-on first use. The printing cases leave a job in the simulated printer's spool,
-and the finance case leaves one pending £1 payment in the company's ERP.
+There are nine: a stolen VPN account, password guessing, SQL injection on the website, ransomware,
+a web shell, payment fraud, a helpdesk takeover, a rogue administrator and data theft. Each one
+does its damage if nothing stops it. Every run has another attacker, so each becomes an incident of its own.
+
+When the SIEM raises an incident it disables the attacker's account, ends their sessions, and blocks
+their workstation or internet address. **Restore access** on the incident, or **Restore everyone** on the
+attack dashboard, undoes that. Closing an incident as a false positive does so too. To have the SIEM only
+report, so that attacks run to the end, set `cut_off: false` under `response` in `dobermann/siem/siem.yaml`.
 
 ## Running the SIEM
 
@@ -148,7 +145,7 @@ Open the **dashboard** at <http://127.0.0.1:8901>. This also runs the collector,
 | Page | What it is for |
 |---|---|
 | Overview | How many incidents need attention and how severe, the machines and accounts affected, log activity and the latest detections |
-| Incidents | One incident in full: what is affected, what to do first, why it has its severity, each step with its log lines, and the history. Close it here, or add a note |
+| Incidents | One incident in full: what is affected, what to do first, why it has its severity, each step with its log lines, and the history. Shows who was cut off, and restores their access. Close it here, or add a note |
 | Report | "Open report" on an incident gives a page to print or save as PDF. Original log lines are left out unless you tick them, since they may contain passwords |
 | Live logs | Every log line as it arrives, in plain words, with filters. Click a line for all its fields and the original. Lines that belong to an incident link to it |
 
@@ -201,7 +198,9 @@ dobermann/company/
   shell/            simulated Linux, Windows and network-device command lines
   services/         ssh, telnet, dns, postgres, redis, ldap, ftp, smb, smtp, …
   webapps/          website, portal, API, intranet, ERP, webmail, VPN, firewall, …
-  console/          the operator console
+  attacks.py        the attacks; places.py is how they reach the company
+  containment.py    cutting someone off, and letting them back in
+  console/          the attack dashboard
 dobermann/collector/
   collect.py        follows the log files, notices tampering
   parsers.py        one small parser per native format
@@ -209,6 +208,7 @@ dobermann/collector/
   store.py          the event store
 dobermann/siem/
   engine.py         runs the detection; docs/DETECTION.md explains the rest
+  respond.py        tells the company whom to cut off
   web.py, views.py  the dashboard's server and what it shows
   page/             the dashboard itself, plain JavaScript without a build step
 tests/              one suite per area

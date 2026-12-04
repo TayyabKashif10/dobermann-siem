@@ -12,7 +12,7 @@ from ..collector.store import Store
 from .baseline import Baseline
 from .cases import Case
 from .detector import Detector, learn, moment
-from .incidents import Incidents, clock, describe
+from .incidents import Incidents, clock, culprits, describe
 from .knowledge import Knowledge
 from .model import FOLDER, Model
 from .train import load_baseline
@@ -146,6 +146,9 @@ class Engine:
         lead = max(fresh, key=lambda s: s.weight, default=None)
         what = "opened" if not old else "raised" if facts["priority"] < old["priority"] else "joined" if joined else "evidence"
         self.incidents.alert(case.incident, facts, what, lead.title if lead else facts["title"], [e for s in fresh for e in s.events] or facts["events"], case.last, now)
+        rules = self.know.own["response"]
+        self.incidents.cut_off(case.incident, culprits(case, self.know), now, bool(rules["cut_off"]) and facts["priority"] <= rules["least_priority"],
+                               again=any(s.success for s in fresh))
 
     # -- learning ---------------------------------------------------------------------------------------
     def _learn(self, events: list[dict]) -> None:

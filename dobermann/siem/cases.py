@@ -20,8 +20,6 @@ AGAIN = .45                                # doing something this bad a second t
 FEATURES = (["evidence", "strongest", "second", "third", "notable_kinds", "weak_sum", "tactics", "stage", "climb", "floor", "novel", "novel_sum", "odd_order", "odd_order_peak",
              "sensitive", "critical_reach", "repeat", "refused_share", "succeeded", "hosts", "accounts", "minutes", "signals"]
             + [f"t_{t}" for t in TACTICS] + ["is_internet", "is_vpn", "is_admin", "is_service", "is_contractor", "is_unknown", "is_employee"])
-# The model may never treat more of these as a reason to be less suspicious.
-RISING = {"evidence", "strongest", "second", "third", "notable_kinds", "tactics", "stage", "climb", "floor", "novel", "odd_order_peak", "sensitive"} | {f"t_{t}" for t in TACTICS}
 
 
 @dataclass
@@ -128,7 +126,7 @@ def features(case: Case, know: Knowledge, half_life: float = 12 * 3600) -> list[
     since = [bits for t, bits in case.order if case.last - t < 7200]
     top = sorted(since, reverse=True)[:5]
     done = [h for h in notable if h.signal.success]
-    refused = sum(not h.signal.success for h in notable)
+    refused = sum(not h.signal.success for h in notable) * ranked[0]      # one trivial refusal is not "everything was refused"
     kinds = {h.signal.actor.kind for h in held}
     zones = {h.signal.actor.zone for h in held}
     novel = [h.signal.bits for h in held if h.signal.bits]

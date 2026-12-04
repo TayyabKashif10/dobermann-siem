@@ -1,5 +1,5 @@
 """Runs everything together: the collector (unless one is running already), the engine,
-and the web page. Each has a thread and its own database connection."""
+the responder and the web page. Each has a thread and its own database connection."""
 from __future__ import annotations
 
 import asyncio
@@ -10,6 +10,7 @@ from pathlib import Path
 from ..collector.collect import AlreadyRunning, Collector, Lock
 from ..collector.store import Store
 from .engine import Engine
+from .respond import Responder
 from .web import Page
 
 
@@ -22,7 +23,7 @@ class Service:
     def run(self) -> None:
         """Until Ctrl+C, or until something breaks."""
         lock = Lock(self.data / "siem.lock")                    # two engines on one database would raise everything twice
-        threads = [threading.Thread(target=self._guard, args=(work,), daemon=True) for work in (self._collect, self._detect)]
+        threads = [threading.Thread(target=self._guard, args=(work,), daemon=True) for work in (self._collect, self._detect, self._respond)]
         try:
             for thread in threads:
                 thread.start()
@@ -84,6 +85,13 @@ class Service:
                     self.stopping.wait(self.interval)
         finally:
             engine.close()
+
+    def _respond(self) -> None:
+        responder = Responder(self.state, self.data, self.port)
+        try:
+            responder.run(self.stopping)
+        finally:
+            responder.close()
 
     async def _serve(self) -> None:
         page = Page(self.data, self.port, self.state)

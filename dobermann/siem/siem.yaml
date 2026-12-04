@@ -36,3 +36,9 @@ correlation:
   idle_minutes: 60          # a quiet case is closed after this; what comes later is a new one
   half_life_hours: 12       # evidence fades
   memory_hours: 24          # how far back slow activity is counted
+
+# What to do by itself when an incident is raised. Cutting off disables the account, ends its
+# sessions, and blocks the workstation or internet address. Servers and service accounts are left alone.
+response:
+  cut_off: true
+  least_priority: 4         # 4: for every incident; 2: only for high and critical ones
