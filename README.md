@@ -9,8 +9,9 @@ A SIEM MVP, built layer by layer.
   them as one kind of event.
 - **Layer 3: detection exercises** — runs live security checks and normal controls
   through the company interfaces so future rules have repeatable test cases.
-
-Later layers will reason about those events.
+- **Layer 4: the SIEM** — links events from all hosts into cases, scores them with rules
+  and machine learning, and raises incidents by priority.
+- **Layer 5: the dashboard** — live logs, incident analysis and printable reports.
 
 Everything stays inside this folder, and every listener binds only to `127.x.x.x`,
 so nothing here is reachable from your network.
@@ -133,6 +134,37 @@ The file tests provision a harmless office relocation draft in the public share
 on first use. The printing cases leave a job in the simulated printer's spool,
 and the finance case leaves one pending £1 payment in the company's ERP.
 
+## Running the SIEM
+
+With the company running, in a second terminal:
+
+```
+.venv\Scripts\python -m pip install -r requirements.txt
+.venv\Scripts\python -m dobermann.siem run
+```
+
+Open the **dashboard** at <http://127.0.0.1:8901>. This also runs the collector, unless one is running already.
+
+| Page | What it is for |
+|---|---|
+| Overview | How many incidents need attention and how severe, the machines and accounts affected, log activity and the latest detections |
+| Incidents | One incident in full: what is affected, what to do first, why it has its severity, each step with its log lines, and the history. Close it here, or add a note |
+| Report | "Open report" on an incident gives a page to print or save as PDF. Original log lines are left out unless you tick them, since they may contain passwords |
+| Live logs | Every log line as it arrives, in plain words, with filters. Click a line for all its fields and the original. Lines that belong to an incident link to it |
+
+The dashboard has no login. It answers only on this PC, to whoever is using it.
+
+| Command | What it does |
+|---|---|
+| `run` | collect, detect and show; `--once` works through what is there and stops |
+| `incidents` | what needs attention (`--priority 2`, `--since 2h`, `--all`, `--json`) |
+| `show 3 --raw` | one incident with its story and original log lines |
+| `close 3 --as false-positive` | settle it; the SIEM learns from false positives |
+| `evaluate` | play the exercise catalogue in a private company and keep score |
+| `train --record` | record new practice episodes and train again |
+
+A trained model is included. How it works, and how well: [docs/DETECTION.md](docs/DETECTION.md).
+
 ## Notes and limits
 
 - **Your PC's own services show through.** Windows RPC (135), SMB (445) and any
@@ -175,6 +207,10 @@ dobermann/collector/
   parsers.py        one small parser per native format
   normalize.py      common fields, UTC time, host and zone names
   store.py          the event store
+dobermann/siem/
+  engine.py         runs the detection; docs/DETECTION.md explains the rest
+  web.py, views.py  the dashboard's server and what it shows
+  page/             the dashboard itself, plain JavaScript without a build step
 tests/              one suite per area
 docs/               WEAKNESSES.md, EVENTS.md and the generated policy documents
 ```

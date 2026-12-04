@@ -1,0 +1,38 @@
+# What the security team tells the SIEM about its own company. Everything else is learned.
+
+# Files nobody has a reason to open. Add your own: any path that ends with one of these counts.
+decoys:
+  - Reference/Office relocation draft.txt
+
+# Documents known to hold a password or key. Opening one is allowed; what follows matters.
+secrets:
+  - TMS migration/deploy notes.txt
+  - id_backup
+  - finance/Bank details.txt
+
+# How much it hurts if this host falls, 0 to 1. Workstations count 0.3.
+criticality:
+  dc01: 1.0
+  backup01: 1.0
+  db01: 0.95
+  fw01: 0.95
+  jump01: 0.9
+  files01: 0.8
+  erp01: 0.8
+  cache01: 0.7
+  sw01: 0.7
+  vpn01: 0.7
+  intra01: 0.65
+  mail01: 0.65
+  rdgw01: 0.6
+  api01: 0.55
+  web01: 0.5
+  prn01: 0.2
+
+# Host that administrators must come from.
+jump_host: jump01
+
+correlation:
+  idle_minutes: 60          # a quiet case is closed after this; what comes later is a new one
+  half_life_hours: 12       # evidence fades
+  memory_hours: 24          # how far back slow activity is counted
