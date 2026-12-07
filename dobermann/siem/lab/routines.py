@@ -3,6 +3,7 @@ that look like trouble, because those are the ones that teach something."""
 from __future__ import annotations
 
 import json
+import re
 from typing import Awaitable, Callable
 from urllib.parse import quote
 
@@ -10,6 +11,10 @@ from .attacks import tries
 from .drivers import Lab
 
 ROUTINES: dict[str, Callable[[Lab], Awaitable[None]]] = {}
+# Ordinary work the SIEM never learns from. It shows how often truly unfamiliar work is reported. Written after
+# everything else was settled; tuning anything on these would make that measurement worthless.
+KEPT_BACK = {"vehicle_check", "overdue_invoices", "contractor_report", "account_cleaning", "report_to_an_accountant", "network_question", "big_print", "early_shift",
+             "reading_the_log", "customer_forgot_the_password"}
 OFFICE = ["Meeting notes", "Rota", "Checklist", "Minutes", "Draft", "Quote", "Summary", "Plan"]
 
 
@@ -389,3 +394,352 @@ async def leave_request(lab):
     cookie = await open_page(desk, "intra01", user, "/me")
     await tries(desk.form("https://intra01/leave", {"first": "2027-03-01", "last": "2027-03-05", "reason": "Holiday"}, cookie))
     await tries(desk.get("https://intra01/me", cookie))
+
+
+# -- less common work --------------------------------------------------------------------------
+@routine
+async def stocktake(lab):
+    """The whole warehouse is counted: one person corrects many quantities in a row."""
+    user, desk, person = worker(lab, "warehouse")
+    cookie = await open_page(desk, "erp01", user, "/", "/m/inventory")
+    for number in lab.rng.sample(range(1, 40), lab.rng.randint(12, 25)):
+        await tries(desk.form("https://erp01/m/inventory/update", {"id": number, "value": lab.rng.randint(0, 300)}, cookie))
+    if lab.rng.random() < .5:
+        await tries(desk.sql(user, "erp", "SELECT bay, sum(quantity) FROM inventory GROUP BY bay"))
+
+
+@routine
+async def month_end(lab):
+    """Finance closes the books: invoices, a few queries, a report in the share, and a print."""
+    user, desk, person = worker(lab, "finance")
+    await open_page(desk, "erp01", user, "/", "/m/invoices", "/m/payments")
+    for status in lab.rng.sample(["sent", "paid", "overdue"], lab.rng.randint(1, 3)):
+        await tries(desk.sql(user, "erp", f"SELECT status, count(*), sum(amount) FROM invoices WHERE status = '{status}' GROUP BY status"))
+    async with desk.share(user) as share:
+        for file in (await share.list("finance"))[:lab.rng.randint(1, 4)]:
+            if not file["dir"]:
+                await tries(share.read("finance", file["name"]))
+        await tries(share.write("finance", f"Month end {lab.rng.randint(1, 12)}.csv", b"account,total\n" * 40))
+    if lab.rng.random() < .5:
+        await tries(desk.print(b"Month end\n" * 30))
+
+
+@routine
+async def hot_desking(lab):
+    """Somebody works at a colleague's desk for a while."""
+    user, _, person = worker(lab)
+    desk = lab.desk(lab.someone(person.dept))
+    await open_page(desk, "intra01", user, "/", "/me")
+    await open_page(desk, "mail01", user, "/")
+    if lab.rng.random() < .5:
+        async with desk.share(user) as share:
+            await tries(share.list(person.dept))
+
+
+@routine
+async def reading_mail(lab):
+    user, desk, person = worker(lab)
+    place = desk if lab.rng.random() < .6 else lab.outside(agent="Mozilla/5.0 (iPhone; CPU iPhone OS 19_0 like Mac OS X) Safari/604.1")
+    cookie = await place.login("mail01", user)
+    for path in re.findall(r'href="(/m/\d+)"', (await place.get("https://mail01/", cookie)).text)[:lab.rng.randint(1, 5)]:
+        await tries(place.get(f"https://mail01{path}", cookie))
+    for _ in range(lab.rng.randint(0, 2)):
+        await tries(place.webmail(cookie, f"{lab.someone()}@{lab.company.domain}", "Re: " + lab.rng.choice(OFFICE), "Fine by me."))
+
+
+@routine
+async def mail_round(lab):
+    """An announcement to many colleagues, one message each."""
+    user, desk, person = worker(lab, "sales", "hr", "operations")
+    cookie = await open_page(desk, "mail01", user, "/", "/compose")
+    for other in lab.rng.sample(lab.staff(), lab.rng.randint(8, 20)):
+        await tries(desk.webmail(cookie, f"{other}@{lab.company.domain}", "Summer party", "Friday at five in the canteen."))
+
+
+@routine
+async def customer_books(lab):
+    """A customer's system asks for prices and books transports."""
+    place, (email, password) = lab.outside(agent="alderway-sync/2.1"), lab.customer()
+    key = lab.company.credentials[email]["api_key"]
+    for _ in range(lab.rng.randint(1, 5)):
+        order = {"origin": lab.rng.choice(["Leeds", "Hull", "York"]), "destination": lab.rng.choice(["Derby", "Bath", "Kent"]), "weight_kg": lab.rng.randint(50, 900)}
+        await tries(place.http("POST", "https://api01/v1/quotes", json.dumps(order).encode(), X_API_Key=key, Content_Type="application/json"))
+        if lab.rng.random() < .6:
+            await tries(place.http("POST", "https://api01/v1/shipments", json.dumps(order).encode(), X_API_Key=key, Content_Type="application/json"))
+
+
+@routine
+async def leave_decisions(lab):
+    """Someone asks for leave; their manager looks at it and decides."""
+    user, desk, person = worker(lab)
+    cookie = await open_page(desk, "intra01", user, "/me")
+    await tries(desk.form("https://intra01/leave", {"first": "2027-04-05", "last": "2027-04-09", "reason": "Family"}, cookie))
+    if person.manager:
+        office = lab.desk(person.manager)
+        cookie = await open_page(office, "intra01", person.manager, "/hr")
+        await tries(office.form("https://intra01/leave/decide", {"id": lab.rng.randint(1, 20), "decision": "approve"}, cookie))
+
+
+@routine
+async def new_colleague(lab):
+    """HR prepares for a newcomer: records, a contract in the HR share, a welcome by mail."""
+    user = lab.someone("hr")
+    desk = lab.desk(user)
+    cookie = await open_page(desk, "intra01", user, "/hr", "/policies", "/people")
+    await tries(desk.get(f"https://intra01/hr/{lab.someone()}", cookie))
+    async with desk.share(user) as share:
+        await share.list("hr")
+        await tries(share.write("hr", f"Contract {lab.rng.randint(100, 999)}.docx", b"Contract of employment\n" * 60))
+    cookie = await open_page(desk, "mail01", user, "/")
+    await tries(desk.webmail(cookie, f"{lab.someone(role='manager')}@{lab.company.domain}", "New colleague", "Starts on Monday."))
+
+
+@routine
+async def tidying_a_project(lab):
+    """Files are copied into a new folder of names and the old ones deleted."""
+    user, desk, person = worker(lab)
+    async with desk.share(user) as share:
+        names = [f"{lab.rng.choice(OFFICE)} {lab.rng.randint(1000, 9999)}.docx" for _ in range(lab.rng.randint(4, 9))]
+        for name in names:
+            await tries(share.write("projects", name, b"Notes\n" * 30))
+        for name in names:
+            await tries(share.read("projects", name))
+            await tries(share.write("projects", "2026 " + name, b"Notes\n" * 30))
+            await tries(share.delete("projects", name))
+
+
+@routine
+async def administrator_at_home(lab):
+    """A systems administrator is called in the evening and looks at a server over the VPN."""
+    admin = lab.rng.choice(lab.staff(role="sysadmin", kind="admin"))
+    owner = admin.removeprefix("adm-")
+    async with lab.outside().vpn(owner if owner in lab.company.directory.users else admin) as inside:
+        await tries(inside.ssh("jump01", admin, "uptime"))
+    await tries(lab.at("jump01").ssh(lab.rng.choice(["web01", "erp01", "mail01"]), admin, "uptime", "df -h", "ps", "sudo -S tail -n 50 /var/log/syslog"))
+
+
+@routine
+async def quarterly_figures(lab):
+    """Sales puts figures together: several summaries from the customer database, then a file."""
+    user, desk, person = worker(lab, "sales")
+    for query in lab.rng.sample(["SELECT city, count(*) FROM customers GROUP BY city", "SELECT status, count(*) FROM shipments GROUP BY status", "SELECT origin, count(*) FROM shipments GROUP BY origin ORDER BY 2 DESC",
+                                 "SELECT avg(price) FROM quotes", "SELECT destination, sum(weight_kg) FROM shipments GROUP BY destination"], lab.rng.randint(2, 5)):
+        await tries(desk.sql(user, "customers", query))
+    async with desk.share(user) as share:
+        await tries(share.write("sales", f"Quarter {lab.rng.randint(1, 4)}.xlsx", b"region,total\n" * 50))
+
+
+@routine
+async def policy_reading(lab):
+    """The yearly reading of the rules, with a look at who is who."""
+    user, desk, person = worker(lab)
+    await open_page(desk, "intra01", user, "/policies", "/people", "/documents", "/me", "/policies")
+    async with desk.share(user) as share:
+        await tries(share.list("public"))
+        await tries(share.read("public", "Phone list.csv"))
+
+
+@routine
+async def help_at_the_desk(lab):
+    """The helpdesk walks over and uses its own account at a colleague's machine."""
+    helper, (user, desk, person) = lab.someone(role="helpdesk"), worker(lab)
+    await open_page(desk, "intra01", user, "/")
+    await open_page(desk, "intra01", helper, "/helpdesk", f"/helpdesk?q={user}")
+
+
+@routine
+async def end_of_day_dispatch(lab):
+    """Operations marks the day's orders as shipped, one after another."""
+    user, desk, person = worker(lab, "operations")
+    cookie = await open_page(desk, "erp01", user, "/", "/m/orders")
+    for number in lab.rng.sample(range(1, 40), lab.rng.randint(8, 16)):
+        await tries(desk.form("https://erp01/m/orders/update", {"id": number, "value": "shipped"}, cookie))
+
+
+@routine
+async def reset_while_travelling(lab):
+    """Somebody on the road forgot the password; the helpdesk resets it by telephone."""
+    helper, (user, _, person) = lab.someone(role="helpdesk"), worker(lab)
+    away, fresh = lab.outside(), f"Harbor-Willow-{lab.rng.randint(1000, 9999)}"
+    for _ in range(lab.rng.randint(1, 3)):
+        await tries(away.login("mail01", user, "old-one"))
+    support = lab.desk(helper)
+    cookie = await open_page(support, "intra01", helper, "/helpdesk", f"/helpdesk?q={user}")
+    await support.form("https://intra01/helpdesk", {"action": "reset", "username": user, "password": fresh}, cookie)
+    cookie = await away.login("mail01", user, fresh)
+    await tries(away.get("https://mail01/", cookie))
+
+
+@routine
+async def partner_newsletter(lab):
+    """A business partner writes to several of our people."""
+    place = lab.outside()
+    for other in lab.rng.sample(lab.staff(), lab.rng.randint(5, 12)):
+        await tries(place.mail("news@pennine.example", [f"{other}@{lab.company.domain}"], "Autumn timetable", "Our new departure times."))
+
+
+@routine
+async def maintenance_round(lab):
+    """A systems administrator visits several servers in a row."""
+    admin = lab.rng.choice(lab.staff(role="sysadmin", kind="admin"))
+    await tries(lab.desk(admin).ssh("jump01", admin, "uptime"))
+    for host in lab.rng.sample(["web01", "files01", "erp01", "intra01", "mail01", "backup01", "api01"], lab.rng.randint(3, 5)):
+        await tries(lab.at("jump01").ssh(host, admin, "uptime", "df -h", "sudo -S tail -n 20 /var/log/syslog"))
+
+
+@routine
+async def photo_upload(lab):
+    """Pictures of the summer party go on the intranet."""
+    user, desk, person = worker(lab)
+    cookie = await open_page(desk, "intra01", user, "/documents")
+    for number in range(lab.rng.randint(6, 14)):
+        await tries(desk.upload(cookie, f"party {number}.jpg", b"\xff\xd8\xff" + b"x" * 2000))
+
+
+@routine
+async def tracking_several_parcels(lab):
+    place = lab.outside()
+    for _ in range(lab.rng.randint(5, 15)):
+        await tries(place.get(f"http://web01/track?ref=BF-{100000 + lab.rng.randint(1, 400) * 37}"))
+
+
+@routine
+async def sales_trip(lab):
+    """A day of selling away from the office: ERP, the customer database and mail over the VPN."""
+    user = lab.someone("sales")
+    async with lab.outside().vpn(user) as inside:
+        await open_page(inside, "erp01", user, "/", "/m/orders")
+        await open_page(inside, "mail01", user, "/")
+        for query in lab.rng.sample(["SELECT name, city FROM customers WHERE city = 'Leeds'", "SELECT ref, status FROM shipments WHERE status = 'in transit' LIMIT 20", "SELECT count(*) FROM quotes"], 2):
+            await tries(inside.sql(user, "customers", query))
+
+
+@routine
+async def files_for_a_meeting(lab):
+    """Many documents are opened in a row before a meeting."""
+    user, desk, person = worker(lab)
+    async with desk.share(user) as share:
+        names = [(area, f["name"]) for area in ("projects", "public", person.dept) for f in await share.list(area) if not f["dir"] and "relocation" not in f["name"]]
+        for area, name in lab.rng.sample(names, min(len(names), lab.rng.randint(5, 10))):
+            await tries(share.read(area, name))
+
+
+@routine
+async def database_statistics(lab):
+    """The database administrator counts rows in every database."""
+    dba, where = lab.someone(role="dba", kind="admin"), lab.at("jump01")
+    for database, table in [("erp", "orders"), ("erp", "inventory"), ("customers", "shipments"), ("customers", "quotes"), ("erp", "vehicles")]:
+        await tries(where.sql(dba, database, f"SELECT count(*) FROM {table}", lab.password(dba) + lab.code_for(dba, "postgres")))
+
+
+@routine
+async def polling_customer(lab):
+    """A customer's system asks again and again whether anything has moved."""
+    place, (email, password) = lab.outside(agent="dunmore-poll/1.0"), lab.customer()
+    key = lab.company.credentials[email]["api_key"]
+    for _ in range(lab.rng.randint(15, 40)):
+        await tries(place.get("https://api01/v1/shipments", X_API_Key=key))
+
+
+@routine
+async def two_devices(lab):
+    """Reading mail on the telephone while working at the desk."""
+    user, desk, person = worker(lab)
+    await open_page(desk, "intra01", user, "/")
+    await open_page(lab.outside(agent="Mozilla/5.0 (Linux; Android 16) Mobile"), "mail01", user, "/")
+    await open_page(desk, "mail01", user, "/")
+    async with desk.share(user) as share:
+        await tries(share.list(person.dept))
+
+
+@routine
+async def vehicle_check(lab):
+    """The fleet is inspected: several lorries go to the workshop and come back."""
+    user, desk, person = worker(lab, "operations")
+    cookie = await open_page(desk, "erp01", user, "/", "/m/vehicles")
+    for number in lab.rng.sample(range(1, 25), lab.rng.randint(4, 12)):
+        await tries(desk.form("https://erp01/m/vehicles/update", {"id": number, "value": lab.rng.choice(["in workshop", "available"])}, cookie))
+
+
+@routine
+async def overdue_invoices(lab):
+    """Finance goes through invoices and marks what has been paid."""
+    user, desk, person = worker(lab, "finance")
+    cookie = await open_page(desk, "erp01", user, "/", "/m/invoices")
+    for number in lab.rng.sample(range(1, 30), lab.rng.randint(4, 12)):
+        await tries(desk.form("https://erp01/m/invoices/update", {"id": number, "value": lab.rng.choice(["paid", "paid", "overdue"])}, cookie))
+
+
+@routine
+async def contractor_report(lab):
+    """A contractor looks something up and reports by mail. (They may not write to the share.)"""
+    user = lab.someone(kind="contractor")
+    async with lab.outside().vpn(user) as inside:
+        async with inside.share(user) as share:
+            await tries(share.read("projects", "TMS migration/plan.csv"))
+        cookie = await open_page(inside, "mail01", user, "/")
+        await tries(inside.webmail(cookie, f"{lab.someone(role='manager')}@{lab.company.domain}", "Progress", "On schedule."))
+
+
+@routine
+async def account_cleaning(lab):
+    """The helpdesk unlocks several people after a holiday."""
+    helper = lab.someone(role="helpdesk")
+    desk = lab.desk(helper)
+    cookie = await open_page(desk, "intra01", helper, "/helpdesk")
+    for user in lab.rng.sample(lab.staff(), lab.rng.randint(2, 6)):
+        await tries(desk.form("https://intra01/helpdesk", {"action": "unlock", "username": user}, cookie))
+
+
+@routine
+async def report_to_an_accountant(lab):
+    """Finance reads figures and mails the outside accountant."""
+    user, desk, person = worker(lab, "finance")
+    async with desk.share(user) as share:
+        await tries(share.read("finance", "Budget.csv"))
+    cookie = await open_page(desk, "mail01", user, "/")
+    await tries(desk.webmail(cookie, "office@accountants.example", "Figures", "As discussed on the telephone."))
+
+
+@routine
+async def network_question(lab):
+    """The network administrator reads rules and logs on both devices."""
+    admin, where = lab.someone(role="netadmin", kind="admin"), lab.at("jump01")
+    for device in ("fw01", "sw01"):
+        await tries(where.telnet(device, admin, "show version", "show logging"))
+
+
+@routine
+async def big_print(lab):
+    """Handouts for a training: the same document several times."""
+    user, desk, person = worker(lab)
+    for _ in range(lab.rng.randint(3, 6)):
+        await tries(desk.print(b"Handout for the training\n" * lab.rng.randint(100, 900)))
+
+
+@routine
+async def early_shift(lab):
+    """The warehouse starts: several people log in to the ERP and look up stock."""
+    for _ in range(lab.rng.randint(2, 4)):
+        user, desk, person = worker(lab, "warehouse")
+        await open_page(desk, "erp01", user, "/m/inventory", "/m/orders")
+        await tries(desk.sql(user, "erp", "SELECT sku, quantity FROM inventory WHERE quantity < 20"))
+
+
+@routine
+async def reading_the_log(lab):
+    """A security analyst follows one address through the logs of several servers."""
+    analyst = lab.someone(role="security-analyst")
+    await tries(lab.desk(analyst).ssh("jump01", analyst, "who"))
+    for host in lab.rng.sample(["dc01", "web01", "files01", "vpn01", "mail01"], lab.rng.randint(2, 4)):
+        await tries(lab.at("jump01").ssh(host, analyst, "grep 203.0 /var/log/auth.log", "tail -n 50 /var/log/auth.log"))
+
+
+@routine
+async def customer_forgot_the_password(lab):
+    place, (email, password) = lab.outside(), lab.customer()
+    for _ in range(lab.rng.randint(2, 4)):
+        await tries(place.portal_login(email, "was-it-this"))
+    cookie = await tries(place.portal_login(email, password))
+    if cookie:
+        await tries(place.get("https://web01/portal", cookie))

@@ -25,7 +25,7 @@ export function show(data) {
   keep($("headline"), [data.active, worst], () => [document.createTextNode(!data.active ? "Nothing needs attention" : `${count(data.active, "incident needs", "incidents need")} attention, the most urgent is ${NAMES[worst]}`)]);
   keep($("tiles"), data.counts, counts => [1, 2, 3, 4].map(p => make("a", {class: `tile p${p}` + (counts[p] ? "" : " none"), href: `#/incidents?severity=${p}`}, make("strong", {}, counts[p]), badge(p))));
   keep($("first"), active.slice(0, 5), rows => !rows.length ? make("p", {class: "soft"}, "No open incidents. New ones appear here by themselves.") : [
-    ...rows.map(i => make("a", {class: "row", href: `#/incidents/${i.id}`}, make("span", {}, badge(i.priority), i.status === "investigating" ? make("em", {}, STATES[i.status]) : null), make("b", {}, i.title), make("small", {}, `${i.who}, ${local(i.last_seen)}`))),
+    ...rows.map(i => make("a", {class: "row", href: `#/incidents/${i.id}`}, make("span", {}, badge(i.priority), i.status === "investigating" ? make("em", {}, STATES[i.status]) : null, i.cut_off.length ? make("span", {class: "cut-tag"}, "Cut off") : null), make("b", {}, i.title), make("small", {}, `${i.who}, ${local(i.last_seen)}`))),
     data.active > 5 ? make("a", {href: "#/incidents"}, `All ${data.active} open incidents`) : null]);
   keep($("affected"), data.affected, exposed);
   keep($("news"), data.alerts, alerts => !alerts.length ? make("p", {class: "soft"}, "Nothing has been detected yet.") : make("ol", {class: "news"}, alerts.slice(0, 8).map(a =>

@@ -1,0 +1,132 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Dobermann attacks</title>
+<style>
+:root{color-scheme:dark;--bg:#0c1518;--panel:#132227;--deep:#0a1114;--raised:#16282e;--line:#24383f;--ink:#e6eeee;--soft:#93aab0;--link:#5cc3c9;--accent:#f2b705;--red:#f07a6a;--green:#7fd6ac;--green-line:#2f7d5b;--green-bg:#12302a}
+*{box-sizing:border-box}[hidden]{display:none!important}
+body{margin:0;background:var(--bg);color:var(--ink);font:14px/1.5 "Segoe UI",system-ui,sans-serif}
+a{color:var(--link)}:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+header{display:flex;gap:10px 24px;align-items:center;flex-wrap:wrap;padding:10px 20px;min-height:52px;background:var(--deep);border-bottom:1px solid var(--line)}
+h1{font-size:18px;margin:0}h1 b{color:var(--red)}h2{font-size:20px;line-height:1.3;margin:0 0 4px;font-weight:600}h3{font-size:15px;margin:0 0 12px;font-weight:600}p{margin:0}
+#siem{margin-left:auto;color:var(--soft)}#siem.off{color:var(--accent)}
+main{display:grid;grid-template-columns:360px minmax(0,1fr);gap:20px;padding:20px;max-width:1500px;margin:0 auto;align-items:start}
+button{font:inherit;color:var(--ink);background:var(--raised);border:1px solid var(--line);border-radius:5px;padding:5px 12px;cursor:pointer}button:hover:not(:disabled){border-color:var(--link)}button:disabled{opacity:.5;cursor:default}
+.attack{display:block;width:100%;text-align:left;background:var(--panel);border-radius:8px;padding:12px 14px;margin-bottom:8px}.attack b{display:block;font-weight:600}.attack span{color:var(--soft);font-size:13px}.attack[aria-current]{border-color:var(--red)}
+.panel{background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:20px 24px;min-width:0}
+.soft{color:var(--soft)}.between{display:flex;justify-content:space-between;align-items:start;gap:16px}.between button{white-space:nowrap}
+#verdict{border:1px solid var(--line);border-radius:6px;padding:10px 14px;margin:16px 0 0;font-weight:600}
+#verdict.good{border-color:var(--green-line);background:var(--green-bg);color:var(--green)}#verdict.bad{border-color:#8a4238;background:#321b19;color:#ffb3a6}
+.heads,.event{display:grid;grid-template-columns:64px minmax(0,1.25fr) minmax(0,1fr);gap:0 20px}
+.heads{margin-top:20px;padding-bottom:8px;border-bottom:1px solid var(--line);color:var(--soft);font-size:13px}
+ol{list-style:none;margin:0;padding:0}.event{padding:12px 0;border-bottom:1px solid var(--line)}
+time{color:var(--soft);font-variant-numeric:tabular-nums}
+.event b{font-weight:600}.event small{display:block;color:var(--soft);font-size:13px;overflow-wrap:anywhere}
+.did{grid-column:2}.siem{grid-column:3;border-left:3px solid var(--green);background:var(--green-bg);padding:8px 12px;border-radius:0 6px 6px 0}.siem ul{margin:4px 0 0;padding-left:18px}
+.mark{font-size:12px;border-radius:4px;border:1px solid currentColor;padding:0 6px;margin-left:8px;white-space:nowrap}
+.done .mark{color:var(--red)}.running .mark{color:var(--accent)}.refused .mark{color:var(--soft)}.blocked .mark{color:var(--green)}
+.planned .did{color:var(--soft)}.planned .did b{font-weight:400}.never .did b{text-decoration:line-through}
+.box{margin-top:20px}.box li{padding:4px 0}#earlier button{border:0;background:none;padding:4px 0;color:var(--link);text-align:left}
+@media(max-width:900px){main{grid-template-columns:minmax(0,1fr)}.heads{display:none}.event{grid-template-columns:52px minmax(0,1fr)}.siem{grid-column:2}}
+</style></head>
+<body>
+<header><h1>Dobermann <b>attacks</b></h1><span class="soft">on {{ company.name }}</span><div id="siem" role="status"></div></header>
+<main>
+  <section aria-labelledby="choose"><h3 id="choose">Run an attack</h3><div id="attacks"></div></section>
+  <div>
+    <section class="panel" id="run"><p class="soft">Choose an attack. Its steps appear here as they happen, next to what the SIEM does about them.</p></section>
+    <section class="panel box" id="cut" hidden></section>
+    <section class="panel box" id="earlier" hidden></section>
+  </div>
+</main>
+<script>
+// Text on this page can come from logs, so it is only ever set as text.
+const $ = id => document.getElementById(id);
+const SEVERITY = {1: "critical", 2: "high", 3: "medium", 4: "low"};
+const MARKS = {running: "in progress", done: "succeeded", refused: "refused", blocked: "blocked"};
+const KINDS = {account: "account disabled", machine: "workstation blocked", address: "internet address blocked"};
+let latest = null, chosen = null, notice = "";
+
+function make(tag, attributes = {}, ...children) {
+  const node = document.createElement(tag);
+  for (const [k, v] of Object.entries(attributes)) {
+    if (v == null || v === false) continue;
+    k.startsWith("on") ? node.addEventListener(k.slice(2), v) : node.setAttribute(k, v === true ? "" : v);
+  }
+  node.append(...children.flat().filter(c => c != null && c !== false));
+  return node;
+}
+// Redraw only what changed, so that focus and clicks survive the refresh.
+function keep(node, value, build) {
+  const stamp = JSON.stringify(value);
+  if (node.dataset.stamp !== stamp) { node.dataset.stamp = stamp; node.replaceChildren(...[build()].flat().filter(Boolean)); }
+}
+const clockOf = s => new Date(s * 1000).toLocaleTimeString([], {hourCycle: "h23"});
+const named = key => { const at = key.indexOf(":"); return [key.slice(at + 1), KINDS[key.slice(0, at)]]; };
+const incidentLink = (n, port) => port ? make("a", {href: `http://127.0.0.1:${port}/#/incidents/${n}`, target: "dobermann-siem"}, `Incident ${n}`) : `Incident ${n}`;
+
+async function send(path, body = {}) {
+  notice = "";
+  try {
+    const answer = await fetch(path, {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)});
+    const said = await answer.json().catch(() => ({}));
+    if (!answer.ok) notice = said.error || `That did not work (${answer.status}).`;
+    else if (path.endsWith("start")) chosen = null;
+  } catch { notice = "The company is not answering."; }
+  await tick();
+}
+
+function verdict(run, siem) {
+  const done = run.steps.filter(s => s.state === "done").length, all = run.steps.length, caught = run.alarms.length;
+  if (run.state === "running") return ["", run.cut_off ? "The SIEM has cut the attacker off. Their next move will fail." : caught ? "The SIEM has noticed." : "The attack is running."];
+  if (run.state === "stopped") return ["good", `Stopped by the SIEM after ${done} of ${all} steps.`];
+  if (run.state === "watching") return ["", "The attack is over. Waiting for the SIEM."];
+  if (run.state === "cancelled") return ["", "You stopped this attack."];
+  if (run.state === "broken") return ["bad", "The attack broke off because of an error in the company."];
+  if (run.alarms.some(a => a.cut.length)) return ["bad", "Detected and cut off, but only after the last step."];
+  if (caught) return ["bad", "Detected, but nobody was cut off."];
+  return ["bad", siem.connected ? "The SIEM did not detect this attack." : "Not detected: the SIEM is not running."];
+}
+
+function timeline(run, siem) {
+  const over = !["running", "watching"].includes(run.state);
+  const events = [...run.steps.filter(s => s.at).map(s => ({...s, kind: "step"})), ...run.alarms.map(a => ({...a, kind: "alarm"}))].sort((a, b) => a.at - b.at);
+  const first = new Set();
+  return make("ol", {}, events.map(e => {
+    const when = make("time", {title: clockOf(e.at)}, `+${Math.max(0, e.at - run.started).toFixed(0)} s`);
+    if (e.kind === "step") return make("li", {class: `event ${e.state}`}, when, make("div", {class: "did"}, make("b", {}, e.title), make("span", {class: "mark"}, MARKS[e.state]), make("small", {}, `on ${e.target}`), e.text ? make("small", {}, e.text) : null));
+    const again = first.has(e.incident); first.add(e.incident);
+    return make("li", {class: "event"}, when, make("div", {class: "siem"}, make("b", {}, incidentLink(e.incident, siem.port), again ? " updated" : ` raised, severity ${SEVERITY[e.priority]}`), make("small", {}, e.title),
+      e.cut.length ? make("ul", {}, e.cut.map(k => { const [name, how] = named(k); return make("li", {}, make("strong", {}, name), ` ${how}`); })) : null));
+  }), run.steps.filter(s => !s.at).map(s => make("li", {class: "event planned" + (over ? " never" : "")}, make("span"), make("div", {class: "did"}, make("b", {}, s.title), make("small", {}, over ? "never happened" : `still to come, on ${s.target}`)))));
+}
+
+function draw() {
+  const {siem, attacks, runs, busy, cut_off} = latest;
+  $("siem").className = siem.connected ? "" : "off";
+  keep($("siem"), siem, () => siem.connected ? [siem.port ? make("a", {href: `http://127.0.0.1:${siem.port}/`, target: "dobermann-siem"}, "Open the SIEM dashboard") : "The SIEM is running"] : ["The SIEM is not running, so nothing will be detected. Start it with: python -m dobermann.siem run"]);
+  const run = runs.find(r => r.number === chosen) || runs[0];
+  keep($("attacks"), [attacks, busy, notice, run?.attack], () => [notice ? make("p", {role: "alert", style: "color:var(--red);margin-bottom:10px"}, notice) : null,
+    ...attacks.map(a => make("button", {class: "attack", disabled: busy, "aria-current": busy && run?.attack === a.id ? "true" : null, onclick: () => send("/api/attacks/start", {attack: a.id})}, make("b", {}, a.title), make("span", {}, a.story)))]);
+  if (run) keep($("run"), [run, siem], () => {
+    const [tone, words] = verdict(run, siem), active = ["running", "watching"].includes(run.state);
+    return [make("div", {class: "between"}, make("div", {}, make("h2", {}, run.title), make("p", {class: "soft"}, `${run.who}, from ${run.origin}. Started ${clockOf(run.started)}.`)), active ? make("button", {onclick: () => send("/api/attacks/stop")}, "Stop attack") : null),
+      make("p", {id: "verdict", class: tone, role: "status"}, words),
+      make("div", {class: "heads", "aria-hidden": "true"}, make("span", {}, "Time"), make("span", {}, "What the attacker does"), make("span", {}, "What the SIEM does")), timeline(run, siem)];
+  });
+  $("cut").hidden = !cut_off.length;
+  keep($("cut"), [cut_off, busy], () => [make("div", {class: "between"}, make("h3", {}, `Cut off now: ${cut_off.length}`), make("button", {disabled: busy, onclick: () => send("/api/restore")}, "Restore everyone")),
+    make("ul", {style: "margin:0;padding-left:18px"}, cut_off.slice(-12).reverse().map(c => { const [name, how] = named(c.key); return make("li", {}, make("strong", {}, name), ` ${how} at ${clockOf(c.since)}`, c.incident ? `, incident ${c.incident}` : ""); })), cut_off.length > 12 ? make("p", {class: "soft"}, `and ${cut_off.length - 12} more`) : null]);
+  $("earlier").hidden = runs.length < 2;
+  keep($("earlier"), [runs, run?.number], () => [make("h3", {}, "Attacks so far"), make("ul", {style: "list-style:none;margin:0;padding:0"}, runs.map(r => make("li", {}, make("button", {onclick: () => { chosen = r.number; draw(); }, "aria-current": r === run ? "true" : null}, `${clockOf(r.started)}  ${r.title}`), make("span", {class: "soft"}, `  ${verdict(r, siem)[1]}`))))]);
+}
+
+let asking = false;
+async function tick() {
+  if (asking) return;
+  asking = true;
+  try { latest = await (await fetch("/api/attacks")).json(); draw(); }
+  catch { $("siem").className = "off"; delete $("siem").dataset.stamp; $("siem").textContent = "The company is not answering"; }
+  finally { asking = false; }
+}
+tick(); setInterval(tick, 500);
+</script></body></html>

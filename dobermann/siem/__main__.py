@@ -6,7 +6,7 @@
   close       settle an incident; a false positive also teaches the SIEM
   status      how far it is, and how well it was measured to work
   evaluate    play the exercise catalogue in a private company and keep score
-  train       record practice episodes and teach the model again
+  train       record practice episodes and teach the SIEM what normal work looks like
 """
 from __future__ import annotations
 
@@ -58,7 +58,7 @@ def main(argv: list[str] | None = None) -> int:
     test = sub.add_parser("evaluate", help="play the exercise catalogue and keep score")
     test.add_argument("--rounds", type=int, default=3)
     test.add_argument("--quiet-company", action="store_true", help="without the simulated staff")
-    learn = sub.add_parser("train", help="teach the model again")
+    learn = sub.add_parser("train", help="learn normal work again; recorded attacks are only used to test")
     learn.add_argument("--record", action="store_true", help="play fresh episodes first (about 15 minutes)")
     learn.add_argument("--workers", type=int, default=6)
     args = parser.parse_args(argv)
@@ -172,9 +172,11 @@ def show_status(incidents: Incidents, args) -> int:
     found = [i for i in incidents.list(limit=5000) if i["status"] in ("open", "investigating")]
     out.print(f"Last active {incidents.meta('last_run') or 'never'} (UTC), events analysed up to number {incidents.meta('cursor') or 0}.")
     out.print("Open incidents: " + ", ".join(f"P{p} {sum(i['priority'] == p for i in found)}" for p in PRIORITIES))
-    held = json.loads((FOLDER / "model.json").read_text("utf-8")).get("measured", {}).get("held_out")
+    held = json.loads((FOLDER / "model.json").read_text("utf-8")).get("measured")
     if held:
-        out.print(f"Measured on behaviour kept out of training: equal error rate {held['equal_error_rate']:.1%}; as it runs, {held['missed']:.1%} of attacks missed and {held['false_alarms']:.1%} of ordinary work reported.")
+        runs = held["with_floors"]
+        out.print(f"Learned from normal work only. Tested on recordings: {runs['missed']:.1%} of attacks missed, {runs['false_alarms']:.1%} of new sessions of known work reported, "
+                  f"{held['false_alarms_blind'] or held['false_alarms_on_unknown_work']:.0%} of sessions of a kind of work it was never shown.")
     return 0
 
 

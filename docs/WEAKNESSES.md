@@ -41,7 +41,7 @@ walks it over real sockets:
 4. They use it on `db01`. Every host logs the **VPN-pool** address, not the
    attacker's own — the pivot the SIEM has to reconstruct.
 
-The audit (`policy audit`, or the console's audit panel) lists W-05 to W-14
+The audit (`policy audit`) lists W-05 to W-14
 directly, because those are account- and configuration-level gaps. W-01 to W-04
 are code-level and show up only as traffic in the host logs — which is the point:
 the next layer has to notice them.

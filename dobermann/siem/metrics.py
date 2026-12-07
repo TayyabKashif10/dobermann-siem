@@ -35,12 +35,3 @@ def area(scores, hostile) -> float:
         start = end + 1
     n, m = hostile.sum(), (~hostile).sum()
     return float((ranks[hostile].sum() - n * (n + 1) / 2) / (n * m))
-
-
-def cheapest(scores, hostile, miss_cost: float = 3.0) -> float:
-    """The threshold to run at when a miss costs `miss_cost` times a false alarm."""
-    scores, hostile = np.asarray(scores, float), np.asarray(hostile, bool)
-    values = np.unique(scores)
-    middles = np.concatenate([[values[0] - 1], (values[1:] + values[:-1]) / 2])
-    costs = [miss_cost * rates(scores, hostile, c)[0] + rates(scores, hostile, c)[1] for c in middles]
-    return float(middles[int(np.argmin(costs))])
