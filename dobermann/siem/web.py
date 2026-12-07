@@ -3,6 +3,7 @@ log lines that prove it. Text from logs is written by attackers, so the page onl
 inserts it as text, and only requests from this page itself may change anything."""
 from __future__ import annotations
 
+import asyncio
 import time
 from pathlib import Path
 
@@ -12,7 +13,7 @@ from ..collector.store import Store
 from .cases import STAGE
 from .incidents import PRIORITIES, STATUSES, Incidents, clock
 from .knowledge import Knowledge
-from .views import ACTIVE, RANGES, Views
+from .views import ACTIVE, CATEGORIES, RANGES, Views
 
 HEADERS = {"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff", "X-Frame-Options": "DENY",
            "Content-Security-Policy": "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src data:; frame-ancestors 'none'"}
@@ -66,6 +67,7 @@ class Page:
         app.router.add_get("/api/incidents/{id:\\d+}", self.incident)
         app.router.add_post("/api/incidents/{id:\\d+}", self.change)
         app.router.add_post("/api/incidents/{id:\\d+}/restore", self.restore)
+        app.router.add_post("/api/clear", self.clear)
         self.runner = web.AppRunner(app, access_log=None, handle_signals=False)
         await self.runner.setup()
         await web.TCPSite(self.runner, "127.0.0.1", self.port).start()
@@ -99,6 +101,7 @@ class Page:
         active = [i for i in found if i["status"] in ACTIVE]
         counts = dict(self.incidents.db.execute("SELECT priority, count(*) FROM incidents WHERE status IN ('open', 'investigating') AND merged_into IS NULL GROUP BY priority").fetchall())
         newest = store.db.execute("SELECT id, collected_at FROM events ORDER BY id DESC LIMIT 1").fetchone() if store else None
+        oldest = store.db.execute("SELECT min(id) FROM events").fetchone()[0] if newest else None
         done, stored = int(self.incidents.meta("cursor") or 0), newest["id"] if newest else 0
         cut = {}
         for r in self.incidents.responses():
@@ -107,7 +110,7 @@ class Page:
         return web.json_response({
             "incidents": [{k: i[k] for k in BRIEF} | {"cut_off": cut.get(i["id"], []), "signals": len(i["story"]), "events": len(i["events"])} for i in found],
             "counts": {str(p): counts.get(p, 0) for p in PRIORITIES}, "active": sum(counts.values()),
-            "events": {"stored": stored, "waiting": max(stored - done, 0), "last": newest["collected_at"] if newest else None},
+            "events": {"stored": stored - oldest + 1 if oldest else 0, "waiting": max(stored - done, 0), "last": newest["collected_at"] if newest else None},
             "last_run": self.incidents.meta("last_run"), "now": clock(time.time()),
             "affected": self.views.exposed(active, self.know), "alerts": self.incidents.alerts(limit=12)})
 
@@ -117,9 +120,9 @@ class Page:
             numbers = {k: int(asked[k]) for k in ("after", "before", "shown") if asked.get(k)}
         except ValueError:
             raise web.HTTPBadRequest() from None
-        if any(not 0 <= n < 2 ** 62 for n in numbers.values()):
+        if any(not 0 <= n < 2 ** 62 for n in numbers.values()) or asked.get("category", "") not in ("", *CATEGORIES):
             raise web.HTTPBadRequest()
-        return web.json_response(self.views.log(self.store, **numbers, **{k: asked.get(k, "").strip()[:200] for k in ("text", "place", "user", "type", "outcome")}))
+        return web.json_response(self.views.log(self.store, **numbers, **{k: asked.get(k, "").strip()[:200] for k in ("text", "place", "user", "type", "outcome", "category")}))
 
     async def activity(self, request):
         span = request.query.get("range", "1h")
@@ -143,6 +146,18 @@ class Page:
             raise web.HTTPUnsupportedMediaType()
         self.incidents.restore(int(request.match_info["id"]))
         return web.json_response({"ok": True})
+
+    async def clear(self, request):
+        """The engine does it, because it also has to forget what it holds in memory."""
+        if request.content_type != "application/json":
+            raise web.HTTPUnsupportedMediaType()
+        self.incidents.meta("clear", "wanted")
+        for _ in range(200):
+            await asyncio.sleep(.1)
+            if not self.incidents.meta("clear"):
+                return web.json_response({"ok": True})
+        self.incidents.meta("clear", "")                        # better not at all than at some surprising moment later
+        raise web.HTTPServiceUnavailable()
 
     async def change(self, request):
         if request.content_type != "application/json":

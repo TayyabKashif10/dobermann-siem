@@ -276,6 +276,82 @@ def test_who_is_cut_off_and_let_back_in(co, scene, live):
     assert [h["what"] for h in book.history(mine)].count("cut-off") == 2
 
 
+def test_clearing_starts_afresh(co, scene, live, tmp_path):
+    import asyncio
+    import aiohttp
+    from dobermann.siem.web import Page
+    store, start = live
+    user = co.user(dept="warehouse")
+    keys = {f"account:{user.username}", f"machine:{user.workstation}"}
+    filed(store, [decoy(scene, 0, user)])
+    store.set_meta("place", "kept")
+    engine = start()
+    engine.catch_up()
+    book = engine.incidents
+    [first] = book.list()
+    book.confirmed(book.orders(), keys)
+
+    async def press(answering):
+        page = Page(tmp_path, 18992, co.state)
+        await page.start()
+        try:
+            async with aiohttp.ClientSession("http://127.0.0.1:18992") as web:
+                async with web.post("/api/clear", data="x") as reply:
+                    assert reply.status == 415 and not book.meta("clear")
+                asked = asyncio.create_task(web.post("/api/clear", json={}))
+                while not asked.done():
+                    await asyncio.sleep(.05)
+                    if answering:
+                        engine.step()
+                async with web.get("/api/overview") as reply:
+                    return (await asked).status, await reply.json()
+        finally:
+            await page.stop()
+    status, seen = asyncio.run(press(True))
+    assert status == 200 and not seen["incidents"] and not seen["alerts"] and seen["events"] == {"stored": 0, "waiting": 0, "last": None}
+    assert not store.db.execute("SELECT count(*) FROM events").fetchone()[0] and store.meta("place") == "kept"
+
+    [back] = book.orders()
+    assert back["do"] == "restore" and set(back["keys"]) == keys, "nobody stays locked out"
+    book.confirmed([back], set())
+    assert not book.orders() and not book.responses()
+
+    engine.catch_up()
+    assert not book.list(), "old lines are not looked at again"
+    engine.close()
+    engine = start()
+    filed(store, [decoy(scene, 60, user)])
+    engine.catch_up()
+    [new] = engine.incidents.list()
+    assert new["id"] > first["id"] and engine.incidents.orders()[0]["do"] == "cut"
+
+
+def test_every_log_line_gets_a_category(co, scene, live):
+    from dobermann.siem.views import CATEGORIES, Views
+    store, start = live
+    thief, forgetful, calm = co.user(dept="warehouse"), co.user(dept="sales").username, co.user(dept="hr")
+    desk = scene.desk(co.user(dept="sales"))
+    filed(store, [decoy(scene, 0, thief), *[scene.failed(n + 1, forgetful, desk) for n in range(4)], decoy(scene, 9, calm, "public/Holiday calendar.csv")])
+    engine = start()
+    views = Views(engine.incidents)
+    waiting = views.log(store)
+    assert waiting["analysed"] == 0 and not waiting["marks"] and not views.log(store, category="normal")["events"], "nobody has looked yet"
+    engine.catch_up()
+
+    def ids(**asked):
+        return [e["id"] for e in views.log(store, **asked)["events"]]
+    seen = views.log(store)
+    assert seen["marks"]["1"][0] == "severe" and "decoy" in seen["marks"]["1"][1]
+    assert {seen["marks"][str(n)][0] for n in (2, 3, 4, 5)} == {"unusual"} and "6" not in seen["marks"]
+    assert seen["counts"] == {"severe": 1, "suspicious": 0, "unusual": 4, "normal": 1}
+    assert ids(category="severe") == [1] and ids(category="unusual") == [5, 4, 3, 2] and ids(category="normal") == [6]
+    assert ids(category="unusual", limit=2) == [5, 4] and ids(category="unusual", before=4) == [3, 2]
+    assert sorted(e for c in CATEGORIES for e in ids(category=c)) == [1, 2, 3, 4, 5, 6]
+
+    engine.incidents.set_status(1, "false-positive")
+    assert ids(category="normal") == [6, 1] and not ids(category="severe"), "the analyst said it was nothing"
+
+
 # -- the catalogue, played live with staff at work ------------------------------------------------
 def test_every_scenario_of_the_catalogue():
     result = evaluate(rounds=1, number=38, say=lambda r: None)

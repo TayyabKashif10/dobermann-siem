@@ -28,6 +28,7 @@ CREATE TABLE IF NOT EXISTS changes(
 CREATE TABLE IF NOT EXISTS responses(
     id INTEGER PRIMARY KEY AUTOINCREMENT, incident INTEGER NOT NULL, target TEXT NOT NULL, state TEXT NOT NULL, asked_at TEXT NOT NULL, done_at TEXT);
 CREATE INDEX IF NOT EXISTS responses_incident ON responses(incident);
+CREATE TABLE IF NOT EXISTS noted(event INTEGER PRIMARY KEY, weight REAL NOT NULL, title TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT NOT NULL);
 """
 LISTS = ("tactics", "hosts", "users", "sources", "story", "reasons", "advice", "events")
@@ -190,6 +191,11 @@ class Incidents:
         self.db.execute("INSERT INTO alerts(incident, raised_at, event_time, priority, risk, what, title, events) VALUES(?, ?, ?, ?, ?, ?, ?, ?)",
                         (incident, now, clock(when), facts["priority"], facts["risk"], what, title, json.dumps(events[-60:])))
 
+    def note(self, seen: dict[int, tuple[float, str]]) -> None:
+        """Log lines that stood out, incident or not, each with the strongest reason."""
+        self.db.executemany("INSERT INTO noted VALUES(?, ?, ?) ON CONFLICT(event) DO UPDATE SET weight = excluded.weight, title = excluded.title WHERE excluded.weight > weight",
+                            [(event, weight, title) for event, (weight, title) in seen.items()])
+
     def merge(self, gone: int, into: int, now: str) -> None:
         self.db.execute("UPDATE incidents SET merged_into = ?, status = 'resolved', updated_at = ?, note = note || ? WHERE id = ?", (into, now, f"Merged into incident {into}. ", gone))
         self.db.execute("UPDATE alerts SET incident = ? WHERE incident = ?", (into, gone))
@@ -211,7 +217,7 @@ class Incidents:
     def orders(self) -> list[dict]:
         """What the company has not been told yet, one order per incident and kind."""
         found: dict[tuple, dict] = {}
-        for r in self.db.execute("SELECT r.*, i.priority, i.title FROM responses r JOIN incidents i ON i.id = r.incident WHERE r.state IN ('wanted', 'noted', 'restoring') ORDER BY r.id"):
+        for r in self.db.execute("SELECT r.*, i.priority, i.title FROM responses r LEFT JOIN incidents i ON i.id = r.incident WHERE r.state IN ('wanted', 'noted', 'restoring') ORDER BY r.id"):
             do = {"wanted": "cut", "noted": "report", "restoring": "restore"}[r["state"]]
             order = found.setdefault((r["incident"], do), {"do": do, "incident": r["incident"], "priority": r["priority"], "title": r["title"], "keys": [], "rows": []})
             order["keys"].append(r["target"])
@@ -229,6 +235,25 @@ class Incidents:
         for r in self.db.execute("SELECT id, target FROM responses WHERE state = 'cut'").fetchall():
             if r["target"] not in held:                          # let back in on the company's side
                 self.db.execute("UPDATE responses SET state = 'restored', done_at = ? WHERE id = ? AND state = 'cut'", (now, r["id"]))
+
+        self.db.execute("DELETE FROM responses WHERE state = 'restored' AND incident NOT IN (SELECT id FROM incidents)")     # what `clear` left to do
+
+    def clear(self, cursor: int) -> None:
+        """Forget every incident and let everybody back in. Orders to do so stay until the company has confirmed them.
+        Numbers go on counting, so an old number never means a new incident."""
+        self.db.execute("BEGIN IMMEDIATE")
+        try:
+            self.db.execute("UPDATE responses SET state = 'restoring' WHERE state IN ('wanted', 'cut')")
+            self.db.execute("DELETE FROM responses WHERE state != 'restoring'")
+            for table in ("incidents", "alerts", "changes", "noted"):
+                self.db.execute(f"DELETE FROM {table}")
+            self.meta("cursor", str(cursor))
+            self.meta("learned", "[]")
+            self.meta("clear", "")
+            self.db.execute("COMMIT")
+        except BaseException:
+            self.db.execute("ROLLBACK")
+            raise
 
     def responses(self, incident: int | None = None) -> list[dict]:
         where, values = ("WHERE incident = ?", (incident,)) if incident else ("", ())
