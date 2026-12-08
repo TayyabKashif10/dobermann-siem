@@ -1,7 +1,7 @@
 // Everything shown here may contain text an attacker wrote into a log, so it is only
 // ever set as text. Nothing on these pages builds HTML from strings.
 export const $ = id => document.getElementById(id);
-export const NAMES = {1: "P1 critical", 2: "P2 high", 3: "P3 medium", 4: "P4 low"};
+export const NAMES = {1: "Critical", 2: "High", 3: "Medium", 4: "Low"};
 export const STATES = {"open": "Open", "investigating": "Investigating", "resolved": "Resolved", "false-positive": "False positive"};
 const ZONES = {internet: "Internet", dmz: "DMZ", servers: "Servers", management: "Management", workstations: "Workstations", vpn: "VPN", operator: "Operator's PC"};
 
@@ -35,6 +35,11 @@ export const count = (n, one, many = one + "s") => `${n.toLocaleString()} ${n ==
 export const place = zone => ZONES[zone] || zone || "";
 export const badge = p => make("span", {class: `badge p${p}`}, NAMES[p]);
 export const isActive = i => i.status === "open" || i.status === "investigating";
+const decoded = text => { try { return decodeURIComponent(text); } catch { return text; } };
+export const clean = text => /%[0-9a-f]{2}/i.test(text) ? decoded(text) : text;
+export const finding = i => clean(i.title.startsWith(`${i.category}: `) ? i.title.slice(i.category.length + 2) : i.title);
+export const item = i => make("a", {class: "item", href: `#/incidents/${i.id}`}, make("span", {}, badge(i.priority)), make("div", {}, make("b", {}, i.category), make("small", {title: finding(i)}, finding(i))),
+  make("span", {class: "state"}, i.cut_off.length ? make("span", {class: "held"}, "Blocked") : i.status === "open" ? null : make("span", {class: "soft"}, STATES[i.status])), make("time", {datetime: i.last_seen}, minute(i.last_seen)));
 export const logsOf = what => "#/logs?" + new URLSearchParams(what);
 export function lasted(from, to) {
   const s = Math.round((new Date(to) - new Date(from)) / 1000);
@@ -101,4 +106,4 @@ export function tell(e) {
   const why = refused(e) && e.reason && !said.includes(e.reason) ? `: ${e.reason}` : "";
   return (said + why).slice(0, 400);
 }
-export const outcome = e => refused(e) ? make("span", {class: "bad"}, e.outcome === "denied" ? "✕ refused" : "✕ failed") : e.outcome ? make("span", {class: "soft"}, e.outcome === "allowed" ? "allowed" : "ok") : null;
+export const outcome = e => refused(e) ? make("span", {class: "bad"}, e.outcome === "denied" ? "Refused" : "Failed") : e.outcome ? make("span", {class: "soft"}, e.outcome === "allowed" ? "Allowed" : "OK") : null;

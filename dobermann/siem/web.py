@@ -10,15 +10,17 @@ from pathlib import Path
 from aiohttp import web
 
 from ..collector.store import Store
+from ..company.core.settings import ASSETS
 from .cases import STAGE
 from .incidents import PRIORITIES, STATUSES, Incidents, clock
 from .knowledge import Knowledge
 from .views import ACTIVE, CATEGORIES, RANGES, Views
 
 HEADERS = {"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff", "X-Frame-Options": "DENY",
-           "Content-Security-Policy": "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src data:; frame-ancestors 'none'"}
+           "Content-Security-Policy": "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; font-src 'self'; img-src data:; frame-ancestors 'none'"}
 SCRIPTS = ("page.js", "tools.js", "overview.js", "incidents.js", "report.js", "logs.js")
 FILES = {"/": ("page.html", "text/html"), "/page.css": ("page.css", "text/css"), **{f"/{name}": (name, "text/javascript") for name in SCRIPTS}}
+FONTS = ("sans.woff2", "mono.woff2")
 BRIEF = ("id", "status", "priority", "risk", "category", "title", "who", "first_seen", "last_seen", "tactics", "hosts", "users")
 
 
@@ -61,6 +63,8 @@ class Page:
         app = web.Application(client_max_size=8192, middlewares=[self._guard])
         for path in FILES:
             app.router.add_get(path, self.file)
+        for name in FONTS:
+            app.router.add_get(f"/{name}", self.font)
         app.router.add_get("/api/overview", self.overview)
         app.router.add_get("/api/events", self.events)
         app.router.add_get("/api/activity", self.activity)
@@ -95,6 +99,9 @@ class Page:
     async def file(self, request):
         name, kind = FILES[request.path]
         return web.Response(text=(Path(__file__).parent / "page" / name).read_text("utf-8"), content_type=kind)
+
+    async def font(self, request):
+        return web.Response(body=(ASSETS / request.path.lstrip("/")).read_bytes(), content_type="font/woff2")
 
     async def overview(self, request):
         found, store = self.incidents.list(limit=300), self.store

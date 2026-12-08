@@ -525,7 +525,7 @@ class Attacks:
                         shown.update(text=await step.act(raid), state="done")
                 except (*PROBLEMS, Refused) as problem:
                     if raid.cut_off():
-                        shown.update(state="blocked", text="No longer possible: the attacker has been cut off.")
+                        shown.update(state="blocked", text="No longer possible: the SIEM has blocked the attacker.")
                         raid.state = "stopped"
                         break
                     shown.update(state="refused", text=str(problem) or "The company did not answer.")
@@ -553,5 +553,5 @@ class Attacks:
 
     def report(self) -> dict:
         return {"now": time.time(), "siem": {"connected": time.time() - self.siem_seen < 8, "port": self.siem_port}, "busy": self.busy,
-                "attacks": [{"id": k, "title": a.title, "story": a.story, "steps": len(a.steps)} for k, a in ATTACKS.items()],
+                "attacks": [{"id": k, "title": a.title, "story": a.story, "steps": [{"title": s.title, "target": s.target} for s in a.steps]} for k, a in ATTACKS.items()],
                 "runs": [r.report() for r in reversed(self.runs)], "cut_off": [{"key": k, "since": v["since"], "incident": v.get("incident")} for k, v in self.company.containment.held.items()]}
