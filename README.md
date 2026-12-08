@@ -119,7 +119,7 @@ python -m dobermann.collector search --ip 127.10.90.10 --raw
 
 Start the company and, in a second terminal, the SIEM (below). Keep two pages open:
 
-- **Attacks**, <http://127.0.0.1:8900>: choose an attack and watch each step, with what the SIEM does beside it.
+- **Attacks**, <http://127.0.0.1:8900>: choose an attack, read its steps and press **Run attack**. What the SIEM does appears between the steps.
 - **SIEM**, <http://127.0.0.1:8901>: the incident appears here while the attack is still running.
 
 There are nine: a stolen VPN account, password guessing, SQL injection on the website, ransomware,
@@ -127,7 +127,7 @@ a web shell, payment fraud, a helpdesk takeover, a rogue administrator and data 
 does its damage if nothing stops it. Every run has another attacker, so each becomes an incident of its own.
 
 When the SIEM raises an incident it disables the attacker's account, ends their sessions, and blocks
-their workstation or internet address. **Restore access** on the incident, or **Restore everyone** on the
+their workstation or internet address. **Restore access** on the incident, or **Restore access** on the
 attack dashboard, undoes that. Closing an incident as a false positive does so too. To have the SIEM only
 report, so that attacks run to the end, set `cut_off: false` under `response` in `dobermann/siem/siem.yaml`.
 
@@ -141,14 +141,14 @@ With the company running, in a second terminal:
 ```
 
 Open the **dashboard** at <http://127.0.0.1:8901>. This also runs the collector, unless one is running already.
-**Clear logs and state** at the top right deletes all log lines and incidents, lets everybody back in, and forgets what was learned since training.
+**Reset** at the top right deletes all log lines and incidents, lets everybody back in, and forgets what was learned since training.
 
 | Page | What it is for |
 |---|---|
-| Overview | How many incidents need attention and how severe, the machines and accounts affected, log activity and the latest detections |
-| Incidents | One incident in full: what is affected, what to do first, why it has its severity, each step with its log lines, and the history. Shows who was cut off, and restores their access. Close it here, or add a note |
-| Report | "Open report" on an incident gives a page to print or save as PDF. Original log lines are left out unless you tick them, since they may contain passwords |
-| Live logs | Every log line as it arrives, in plain words, with filters. Click a line for all its fields and the original. Lines that belong to an incident link to it. Each line is severe (evidence in a P1 or P2 incident), suspicious (P3 or P4), unusual (something stood out, but not enough for an incident) or normal; the buttons at the top count them and show one kind |
+| Overview | How many incidents are open and how severe, log lines per minute with a pin where each incident began, and the most urgent incidents |
+| Incidents | One incident in full: what happened with its log lines, who was blocked, what to do, what is affected, why it has its severity, and the history. Weak findings are folded away. Restores access. Close it here, or add a note |
+| Report | **Report** on an incident gives a page to print or save as PDF. Original log lines are left out unless you tick them, since they may contain passwords |
+| Logs | Every log line as it arrives, in plain words, with filters. Click a line for its details and the original. Lines that belong to an incident link to it. Each line is severe (evidence in a critical or high incident), suspicious (medium or low), unusual (something stood out, but not enough for an incident) or normal; the buttons at the top count them and show one kind |
 
 The dashboard has no login. It answers only on this PC, to whoever is using it.
 

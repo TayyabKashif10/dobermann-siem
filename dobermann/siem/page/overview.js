@@ -1,82 +1,52 @@
-import {$, NAMES, STATES, ask, badge, capital, count, draw, explain, hideTip, hour, isActive, keep, local, logsOf, make, minute, plain, table} from "./tools.js";
+import {$, NAMES, ask, count, draw, explain, finding, hideTip, hour, isActive, item, keep, make, minute} from "./tools.js";
 
-const RANGES = {"1h": "last hour", "6h": "last 6 hours", "24h": "last 24 hours"};
-const NEWS = {opened: "opened", raised: "became more severe", joined: "joined with another incident", evidence: "has new evidence"};
-let span = "1h", current = null;
+const LEAST = 12;                                               // minutes the chart shows, however short the log is
+let current = null;
 
 export function start(view) {
   view.className = "overview";
-  const choose = make("select", {"aria-label": "Time range", onchange: () => { span = choose.value; activity(); }}, Object.entries(RANGES).map(([k, v]) => make("option", {value: k, selected: k === span}, capital(v))));
   view.replaceChildren(
-    make("h2", {id: "headline", role: "status"}), make("div", {id: "tiles"}),
-    make("div", {class: "columns"},
-      make("div", {},
-        make("section", {class: "panel"}, make("h3", {}, "Needs attention first"), make("div", {id: "first"})),
-        make("section", {class: "panel"}, make("h3", {}, "Affected in open incidents"), make("div", {id: "affected"}))),
-      make("div", {},
-        make("section", {class: "panel"}, make("div", {class: "between"}, make("h3", {}, "Log activity"), choose), make("div", {id: "activity"})),
-        make("section", {class: "panel"}, make("h3", {}, "Latest detections"), make("div", {id: "news"})))));
+    make("h2", {id: "headline", role: "status"}), make("p", {id: "totals"}),
+    make("section", {id: "activity", class: "panel", "aria-label": "Log activity"}),
+    make("h3", {}, "Open incidents"), make("div", {id: "first", class: "panel"}), make("div", {id: "rest"}));
 }
 
 export function show(data) {
   current = data;
-  const active = data.incidents.filter(isActive);
-  const worst = [1, 2, 3, 4].find(p => data.counts[p]);
-  keep($("headline"), [data.active, worst], () => [document.createTextNode(!data.active ? "Nothing needs attention" : `${count(data.active, "incident needs", "incidents need")} attention, the most urgent is ${NAMES[worst]}`)]);
-  keep($("tiles"), data.counts, counts => [1, 2, 3, 4].map(p => make("a", {class: `tile p${p}` + (counts[p] ? "" : " none"), href: `#/incidents?severity=${p}`}, make("strong", {}, counts[p]), badge(p))));
-  keep($("first"), active.slice(0, 5), rows => !rows.length ? make("p", {class: "soft"}, "No open incidents. New ones appear here by themselves.") : [
-    ...rows.map(i => make("a", {class: "row", href: `#/incidents/${i.id}`}, make("span", {}, badge(i.priority), i.status === "investigating" ? make("em", {}, STATES[i.status]) : null, i.cut_off.length ? make("span", {class: "cut-tag"}, "Cut off") : null), make("b", {}, i.title), make("small", {}, `${i.who}, ${local(i.last_seen)}`))),
-    data.active > 5 ? make("a", {href: "#/incidents"}, `All ${data.active} open incidents`) : null]);
-  keep($("affected"), data.affected, exposed);
-  keep($("news"), data.alerts, alerts => !alerts.length ? make("p", {class: "soft"}, "Nothing has been detected yet.") : make("ol", {class: "news"}, alerts.slice(0, 8).map(a =>
-    make("li", {}, make("time", {datetime: a.raised_at}, hour(a.raised_at)), make("span", {class: `spot p${a.priority}`, title: NAMES[a.priority]}), make("span", {}, make("a", {href: `#/incidents/${a.incident}`}, `Incident ${a.incident}`), ` ${NEWS[a.what] || a.what}: ${a.title}`)))));
+  const active = data.incidents.filter(isActive), held = active.filter(i => i.cut_off.length).length;
+  keep($("headline"), data.active, n => document.createTextNode(n ? `${count(n, "open incident")}` : "No open incidents"));
+  keep($("totals"), [data.active, held, data.counts], () => document.createTextNode(!data.active ? "The SIEM is watching the logs. New incidents appear here by themselves." :
+    [...[1, 2, 3, 4].filter(p => data.counts[p]).map(p => `${data.counts[p]} ${NAMES[p].toLowerCase()}`), held === data.active ? "attackers blocked in all of them" : `attackers blocked in ${held}`].join(", ")));
+  keep($("first"), active.slice(0, 6), rows => rows.length ? rows.map(item) : make("p", {class: "empty"}, "Nothing needs attention."));
+  keep($("rest"), data.active > 6, more => more ? make("a", {class: "more", href: "#/incidents"}, `See all ${data.active}`) : null);
   activity();
 }
 
-function exposed(all) {
-  if (!all.hosts.length && !all.accounts.length) return make("p", {class: "soft"}, "No machines or accounts.");
-  const links = ids => make("td", {}, ids.slice(0, 4).flatMap((id, n) => [n ? ", " : null, make("a", {href: `#/incidents/${id}`}, `#${id}`)]), ids.length > 4 ? ` and ${ids.length - 4} more` : null);
-  const more = (shown, total, what) => total > shown ? make("p", {class: "soft"}, `${total - shown} more ${what}`) : null;
-  return [
-    all.hosts.length ? table(["Machine", "Importance", "Worst severity", "Incidents"], all.hosts.map(h => make("tr", {}, make("td", {}, make("a", {href: logsOf({place: h.name})}, h.name), make("small", {}, h.role)), make("td", {}, h.importance && capital(h.importance)), make("td", {}, badge(h.priority)), links(h.incidents))), "Affected machines") : null,
-    more(all.hosts.length, all.host_count, "machines"),
-    all.accounts.length ? table(["Account", "Kind", "Worst severity", "Incidents"], all.accounts.map(a => make("tr", {}, make("td", {}, make("a", {href: logsOf({user: a.name})}, a.name)), make("td", {}, [capital(a.kind || ""), a.dept].filter(Boolean).join(", ")), make("td", {}, badge(a.priority)), links(a.incidents))), "Accounts involved") : null,
-    more(all.accounts.length, all.account_count, "accounts")];
-}
-
 async function activity() {
-  const wanted = span, data = await ask(`/api/activity?range=${wanted}`).catch(() => null);
-  const node = $("activity");
-  if (!data || !node || wanted !== span) return;
-  const from = +new Date(data.from), to = from + data.events.length * data.width * 1000;
-  const marks = current.incidents.filter(i => new Date(i.first_seen) >= from && new Date(i.first_seen) < to && i.status !== "false-positive").map(i => ({id: i.id, priority: i.priority, title: i.title, at: i.first_seen}));
-  keep(node, {data, marks}, () => { hideTip(); return charts(data, marks, from, to); });
+  const data = await ask("/api/activity?range=1h").catch(() => null), node = $("activity");
+  if (!data || !node) return;
+  const began = data.events.findIndex(Boolean), skip = Math.max(0, Math.min(began < 0 ? data.events.length : began, data.events.length - LEAST));
+  const events = data.events.slice(skip), refused = data.refused.slice(skip), from = +new Date(data.from) + skip * data.width * 1000, to = from + events.length * data.width * 1000;
+  const marks = current.incidents.filter(i => +new Date(i.first_seen) >= from && i.status !== "false-positive").map(i => ({id: i.id, priority: i.priority, category: i.category, title: finding(i), at: i.first_seen}));
+  keep(node, {events, refused, marks, from}, () => { hideTip(); return chart(events, refused, marks, from, to, data.width); });
 }
 
 const ceiling = n => { const p = 10 ** Math.floor(Math.log10(Math.max(n, 1))); return Math.max(2, [1, 2, 5, 10].map(x => x * p).find(x => x >= n)); };
-// Two charts over one time axis: refusals are too few to see beside all the log lines.
-function charts(data, marks, from, to) {
-  const width = 600, left = 44, slots = data.events.length, step = (width - left) / slots, every = count(data.width / 60, "minute");
-  const x = t => left + (width - left) * (t - from) / (to - from);
-  const parts = [["events", `Log lines per ${data.width === 60 ? "minute" : every}`, 110], ["refused", "Refused or failed", 60]].map(([key, title, tall]) => {
-    const values = data[key], top = ceiling(Math.max(...values)), svg = draw("svg", {viewBox: `0 0 ${width} ${tall + 14}`, role: "img", "aria-label": `${title}, ${RANGES[span]}. The table below has the numbers.`});
-    const y = v => 8 + tall - tall * v / top;
-    for (const v of [0, top / 2, top]) svg.append(draw("line", {x1: left, x2: width, y1: y(v), y2: y(v)}), draw("text", {x: left - 6, y: y(v) + 4, "text-anchor": "end"}, v.toLocaleString()));
-    values.forEach((v, n) => {
-      const at = left + n * step, w = step - 2, h = tall * v / top, r = Math.min(4, w / 2, h);
-      if (v) svg.append(draw("path", {class: "column", d: `M${at + 1} ${y(0)}v${-(h - r)}q0 ${-r} ${r} ${-r}h${w - 2 * r}q${r} 0 ${r} ${r}v${h - r}z`}));
-      const hit = draw("rect", {class: "hit", x: at, y: 0, width: step, height: tall + 8});
-      svg.append(explain(hit, () => [make("strong", {}, count(data.events[n], "log line")), make("div", {}, `${data.refused[n].toLocaleString()} refused or failed`), make("div", {class: "soft"}, `${minute(from + n * data.width * 1000)}, ${every}`)]));
-    });
-    return make("figure", {}, make("figcaption", {}, title), svg);
+function chart(events, refused, marks, from, to, every) {
+  const width = 1040, left = 40, head = 30, tall = 120, foot = head + tall, step = (width - left) / events.length, top = ceiling(Math.max(...events));
+  const y = v => foot - tall * v / top, x = t => left + (width - left) * (t - from) / (to - from);
+  const svg = draw("svg", {viewBox: `0 0 ${width} ${foot + 24}`, role: "group", "aria-label": "Log lines per minute, and when each incident began"});
+  for (const v of [0, top / 2, top]) svg.append(draw("line", {x1: left, x2: width, y1: y(v), y2: y(v)}), draw("text", {x: left - 8, y: y(v) + 4, "text-anchor": "end"}, v.toLocaleString()));
+  events.forEach((v, n) => {
+    const at = left + n * step;
+    if (v) svg.append(draw("rect", {class: "column", x: at + 2, y: y(v), width: step - 4, height: foot - y(v), rx: 2}));
+    svg.append(explain(draw("rect", {class: "hit", x: at, y: head, width: step, height: tall}), () => [make("strong", {}, count(v, "log line")), make("div", {class: "soft"}, `${minute(from + n * every * 1000)}, ${refused[n].toLocaleString()} refused or failed`)]));
   });
-  const lane = draw("svg", {viewBox: `0 0 ${width} 40`, role: "group", "aria-label": "Incidents by the time they began"});
-  lane.append(draw("line", {x1: left, x2: width, y1: 12, y2: 12}), draw("text", {x: left, y: 36}, minute(from)), draw("text", {x: width, y: 36, "text-anchor": "end"}, "now"));
   for (const i of [...marks].sort((a, b) => b.priority - a.priority)) {
-    const link = draw("a", {href: `#/incidents/${i.id}`, "aria-label": `${NAMES[i.priority]}: ${i.title}`});
-    link.append(draw("circle", {class: "hit", cx: x(+new Date(i.at)), cy: 12, r: 12}), draw("circle", {class: `mark p${i.priority}`, cx: x(+new Date(i.at)), cy: 12, r: 6}));
-    lane.append(explain(link, () => [badge(i.priority), make("div", {}, i.title), make("div", {class: "soft"}, `Incident ${i.id}, began ${hour(i.at)}`)]));
+    const at = x(+new Date(i.at)), link = draw("a", {href: `#/incidents/${i.id}`, class: `p${i.priority}`, "aria-label": `${NAMES[i.priority]}: ${i.category}`});
+    link.append(draw("line", {class: "pin", x1: at, x2: at, y1: 12, y2: foot}), draw("circle", {class: "mark", cx: at, cy: 12, r: 7}), draw("circle", {class: "hit", cx: at, cy: 12, r: 12}));
+    svg.append(explain(link, () => [make("strong", {}, i.category), make("div", {}, i.title), make("div", {class: "soft"}, `Began ${hour(i.at)}`)]));
   }
-  return [...parts, make("figure", {}, make("figcaption", {}, "Incidents, where they began"), lane),
-    make("details", {}, make("summary", {}, "Show the numbers"), make("div", {class: "tall"}, table(["From", "Log lines", "Refused or failed"], data.events.map((v, n) => make("tr", {}, make("td", {class: "t"}, minute(from + n * data.width * 1000)), make("td", {}, v.toLocaleString()), make("td", {}, data.refused[n].toLocaleString()))).reverse(), "Log activity")))];
+  svg.append(draw("text", {x: left, y: foot + 18}, minute(from)), draw("text", {x: width, y: foot + 18, "text-anchor": "end"}, "now"));
+  return make("figure", {}, make("figcaption", {}, "Log lines per minute", marks.length ? ". Pins mark where incidents began." : ""), svg);
 }
