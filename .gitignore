@@ -4,3 +4,4 @@ __pycache__/
 .pytest_cache/
 var-test/
 siem-data/
+report/
