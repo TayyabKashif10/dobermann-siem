@@ -32,6 +32,7 @@ def normal_only(samples: list[dict]) -> list[dict]:
 
 class Model:
     def __init__(self, mean: np.ndarray, scale: np.ndarray, inverse: np.ndarray, limit: float = 1.0, info: dict | None = None) -> None:
+        """Store the fitted location, scale, precision matrix, and decision limit."""
         self.mean, self.scale, self.inverse, self.limit, self.info = mean, scale, inverse, limit, info or {}
 
     @classmethod
@@ -39,16 +40,22 @@ class Model:
         """`samples` are normal sessions, each with the feature rows of its cases under `fit`.
         `narrowest` is the spread assumed for a feature that hardly varies, `ridge` how much
         room is left for combinations never seen; train.py chooses both."""
+        # Group normal samples by workload so frequent work cannot dominate.
         kinds: dict[str, list] = {}
         for s in normal_only(samples):
             if len(s["fit"]):
                 kinds.setdefault(s["family"], []).append(s["fit"])
         tables = [np.concatenate(k).astype(float)[:, INPUTS] for k in kinds.values()]
-        rows, weight = np.concatenate(tables), np.concatenate([np.full(len(t), 1 / len(t) / len(tables)) for t in tables])
+        rows = np.concatenate(tables)
+        weight = np.concatenate([np.full(len(table), 1 / len(table) / len(tables)) for table in tables])
+
+        # Fit the weighted covariance and regularize it in standardized units.
         mean = weight @ rows
-        spread = ((rows - mean) * weight[:, None]).T @ (rows - mean)
+        centered = rows - mean
+        spread = (centered * weight[:, None]).T @ centered
         scale = np.maximum(np.sqrt(np.diag(spread)), narrowest)
-        return cls(mean, scale, np.linalg.inv(spread / np.outer(scale, scale) + ridge * np.eye(len(INPUTS))))
+        covariance = spread / np.outer(scale, scale) + ridge * np.eye(len(INPUTS))
+        return cls(mean, scale, np.linalg.inv(covariance))
 
     def likelihood(self, rows: np.ndarray) -> float:
         """How well this model expects these cases (mean log-likelihood, but for a constant)."""
@@ -56,6 +63,7 @@ class Model:
         return float(-.5 * (np.mean(self.distance(rows) ** 2) + size))
 
     def distance(self, rows: np.ndarray) -> np.ndarray:
+        """Measure each case's Mahalanobis distance in the fitted feature space."""
         off = (np.asarray(rows, float)[:, INPUTS] - self.mean) / self.scale
         return np.sqrt(np.maximum(np.einsum("ij,jk,ik->i", off, self.inverse, off), 0))
 
@@ -66,16 +74,19 @@ class Model:
         return np.maximum(found, np.asarray(rows, float)[:, FLOOR]) if floors else found
 
     def risk(self, row: list[float]) -> float:
+        """Calculate the risk of one feature row."""
         return float(self.risks(np.array([row]))[0])
 
     # -- keeping it ------------------------------------------------------------------
     def save(self, folder: Path = FOLDER) -> None:
+        """Write the model parameters and feature order to disk."""
         folder.mkdir(parents=True, exist_ok=True)
         (folder / "model.json").write_text(json.dumps({"features": FEATURES, "limit": self.limit, "mean": self.mean.tolist(), "scale": self.scale.tolist(),
                                                        "inverse": self.inverse.tolist(), **self.info}), "utf-8")
 
     @classmethod
     def load(cls, folder: Path = FOLDER) -> "Model":
+        """Load a model and check that it matches the current features."""
         info = json.loads((folder / "model.json").read_text("utf-8"))
         if info.pop("features") != FEATURES or "inverse" not in info:
             raise RuntimeError("the trained model does not fit this version; run: python -m dobermann.siem train")
