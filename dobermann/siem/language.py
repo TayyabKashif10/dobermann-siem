@@ -17,6 +17,7 @@ class Trait(NamedTuple):
 
 
 def _table(rows) -> list[tuple[re.Pattern, Trait]]:
+    """Compile a set of detection patterns and pair each with its signal metadata."""
     return [(re.compile(pattern, re.I | re.S), Trait(*rest)) for pattern, *rest in rows]
 
 
@@ -40,6 +41,7 @@ SCRIPTS = re.compile(r"\.(php\d?|phtml|phar|jspx?|aspx?|ashx|cgi|pl|py|sh|bash|e
 
 @lru_cache(maxsize=20000)
 def web_traits(url: str) -> tuple[Trait, ...]:
+    """Find suspicious patterns in request URLs and their decoded forms."""
     text = url
     for _ in range(3):                                          # attackers encode more than once
         decoded = unquote_plus(text)
@@ -85,6 +87,7 @@ class Sql(NamedTuple):
 
 @lru_cache(maxsize=20000)
 def read_sql(statement: str) -> Sql:
+    """Extract table names, scope, and suspicious traits from a logged SQL statement."""
     text = re.sub(r"\s+", " ", statement.split(" parameters: ")[0]).strip().lower()
     bare = re.sub(r"'(?:[^']|'')*'", "?", text)
     verb = bare.split(" ", 1)[0]
@@ -160,6 +163,7 @@ METACHARACTERS = re.compile(r"[;|&`<>\n]|\$\(|\$\{|\\n")
 
 @lru_cache(maxsize=20000)
 def shell_traits(command: str) -> tuple[Trait, ...]:
+    """Return matching traits for a logged command line."""
     found: dict[str, Trait] = {}
     for pattern, trait in SHELL:
         if trait.name not in found and pattern.search(command):

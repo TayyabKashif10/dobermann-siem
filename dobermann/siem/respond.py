@@ -15,13 +15,16 @@ HELLO = 2.0                         # seconds between signs of life, also the pa
 
 class Responder:
     def __init__(self, state: Path, data: Path, port: int = 0) -> None:
+        """Open the incident store and remember the company state directory."""
         self.state, self.port = Path(state), port
         self.incidents = Incidents(Path(data) / "siem.db")
 
     def close(self) -> None:
+        """Close the responder's incident database connection."""
         self.incidents.close()
 
     def run(self, stopping: threading.Event) -> None:
+        """Deliver pending response orders and send periodic heartbeats until stopped."""
         said = 0.0
         while not stopping.is_set():
             orders = self.incidents.orders()

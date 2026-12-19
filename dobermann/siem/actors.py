@@ -27,6 +27,7 @@ class Actor:
 
 class Actors:
     def __init__(self, know: Knowledge) -> None:
+        """Initialize the attribution maps used to connect related events."""
         self.know = know
         self.leases: dict[str, tuple[float, str, str]] = {}                      # pool address -> since, user, internet address
         self.shells: dict[str, deque] = defaultdict(lambda: deque(maxlen=60))    # host -> time, user, source address, keys
@@ -35,6 +36,7 @@ class Actors:
         self.visits: dict[str, deque] = defaultdict(lambda: deque(maxlen=200))   # web server -> time, keys, name
 
     def _address(self, ip: str, zone: str | None, host: str | None) -> tuple[tuple[str, ...], str]:
+        """Build correlation keys for a source address, zone, and known host."""
         if zone == "vpn":
             if lease := self.leases.get(ip):
                 return (f"ip:{lease[2]}", f"user:{lease[1]}"), f"{lease[1]} over VPN from {lease[2]}"
@@ -44,15 +46,20 @@ class Actors:
         return ((f"srv:{host}",), host) if host else ((f"ip:{ip}",), ip)
 
     def of(self, event: dict, t: float) -> Actor:
+        """Resolve an event to the most specific actor supported by its source and session data."""
         know, kind_of = self.know, self.know.kind
-        user, ip, zone, host = event.get("user"), event.get("src_ip"), event.get("src_zone") or "", event.get("src_host")
+        user = event.get("user")
+        ip = event.get("src_ip") or event.get("assigned_ip")
+        zone = event.get("src_zone") or ""
+        host = event.get("src_host")
         kind, keys, name, via = kind_of(user), (), "", ""
-        person = kind in PEOPLE and not (event["outcome"] in ("failure",) or event["event_type"] == "auth.mfa.required")
-        ip = ip or event.get("assigned_ip")
+        person = kind in PEOPLE and event["outcome"] != "failure" and event["event_type"] != "auth.mfa.required"
         if event.get("assigned_ip") and not zone:
             zone = "vpn"
         if ip in ("-", "?"):
             ip = None
+
+        # Resolve the observed source through the network and recent sessions.
         if zone == "operator" and person:                       # this PC itself: many people's tools can share it
             keys, name = (f"user:{user}",), user
         elif ip and host not in know.servers:
@@ -65,16 +72,21 @@ class Actors:
                 if t - since < 900:
                     keys, name = linked, who or src
                     break
-        if kind == "system" and ip:                                 # root, reached with sudo by someone
+        # Recover the original account for a system action from a matching session.
+        if kind == "system" and ip:
             for since, who, src, linked in reversed(self.shells[event["host"]]):
                 if src == ip and kind_of(who) in PEOPLE and t - since < 3600:
                     keys, name = tuple(dict.fromkeys(keys + linked)), who
                     break
+        # Account-only records can still be tied to a recent workstation or session.
         if person and not ip and not keys and user in self.seats and t - self.seats[user][0] < 3600:
             keys = self.seats[user][1]                              # applications log the name only; the login said where from
         if person:
             keys = tuple(dict.fromkeys(keys + (f"user:{user}",)))
-            name = user if not name or zone == "workstations" and know.at_own_desk(user, host) else name if user in name else f"{user} at {name}"
+            if not name or (zone == "workstations" and know.at_own_desk(user, host)):
+                name = user
+            elif user not in name:
+                name = f"{user} at {name}"
         elif kind == "service" and not (via in FRONTS):
             name = f"{user} at {name}" if name else user
         return Actor(keys or (f"srv:{event['host']}",), name or event["host"], user, kind, zone, via)
@@ -119,4 +131,5 @@ class Actors:
 
 
 def kind_of_person(know: Knowledge, user: str | None) -> bool:
+    """Report whether an account belongs to a person in the company."""
     return know.kind(user) in PEOPLE
