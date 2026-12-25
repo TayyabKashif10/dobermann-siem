@@ -3,10 +3,10 @@
 <title>Dobermann SIEM</title><link rel="stylesheet" href="/page.css"><script src="/page.js" type="module"></script></head>
 <body>
 <header>
-  <h1>Dobermann <b>SIEM</b></h1>
-  <nav aria-label="Views"><a href="#/">Overview</a><a href="#/incidents">Incidents <span id="open-count"></span></a><a href="#/logs">Live logs</a></nav>
+  <h1>Dobermann <span>SIEM</span></h1>
+  <nav aria-label="Views"><a href="#/">Overview</a><a href="#/incidents">Incidents <span id="open-count"></span></a><a href="#/logs">Logs</a></nav>
   <div id="health" role="status"></div>
-  <button id="wipe" type="button" title="Delete all log lines and incidents and start afresh">Clear logs and state</button>
+  <button id="wipe" class="quiet" type="button" title="Delete all log lines and incidents and start afresh">Reset</button>
 </header>
 <main id="view"><p class="soft">Loading</p></main>
 <div id="tip" role="tooltip" hidden></div>

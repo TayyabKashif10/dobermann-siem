@@ -7,6 +7,7 @@ from pathlib import Path
 
 PROJECT = Path(__file__).resolve().parents[3]
 PACKAGE = Path(__file__).resolve().parents[1]
+ASSETS = PROJECT / "dobermann" / "assets"        # fonts both dashboards use
 OPERATOR_IP = "127.0.0.1"
 
 

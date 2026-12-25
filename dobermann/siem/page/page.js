@@ -23,7 +23,7 @@ async function route() {
 function draw() {
   const {events} = last, age = events.last ? (new Date(last.now) - new Date(events.last)) / 1000 : null;
   const quiet = age > 120, behind = events.waiting > 200;
-  $("health").textContent = !events.stored ? "Waiting for the first logs" : `${quiet ? `▲ No new logs for ${count(Math.round(age / 60), "minute")}` : "● Receiving logs"}, ${behind ? `${events.waiting.toLocaleString()} still to analyse` : "all analysed"}`;
+  $("health").textContent = !events.stored ? "Waiting for logs" : quiet ? `No new logs for ${count(Math.round(age / 60), "minute")}` : behind ? `${events.waiting.toLocaleString()} log lines still to analyse` : "Receiving logs";
   $("health").className = quiet || behind ? "warn" : "";
   $("health").title = `${events.stored.toLocaleString()} log lines so far. Times are in ${zoneName()}.`;
   $("open-count").textContent = last.active || "";
@@ -35,19 +35,19 @@ async function tick() {
   if (busy || document.hidden && last) return;
   busy = true;
   try { last = await ask("/api/overview"); draw(); }
-  catch (problem) { $("health").textContent = "▲ The SIEM is not answering"; $("health").className = "warn"; console.error(problem); }
+  catch (problem) { $("health").textContent = "The SIEM is not answering"; $("health").className = "warn"; console.error(problem); }
   finally { busy = false; }
 }
 $("wipe").addEventListener("click", async () => {
-  if (!confirm("Clear logs and state?\n\nThis deletes all collected log lines and all incidents with their notes and history. Everyone who was cut off gets access again, and the SIEM forgets what it learned since its training.\n\nThis cannot be undone.")) return;
+  if (!confirm("Reset the SIEM?\n\nThis deletes all collected log lines and all incidents with their notes and history. Everyone who was cut off gets access again, and the SIEM forgets what it learned since its training.\n\nThis cannot be undone.")) return;
   const button = $("wipe");
-  button.disabled = true; button.textContent = "Clearing";
+  button.disabled = true; button.textContent = "Resetting";
   try {
     await ask("/api/clear", {});
     location.hash = "#/"; location.reload();
   } catch {
-    button.disabled = false; button.textContent = "Clear logs and state";
-    alert("Clearing was not confirmed. The SIEM may be busy or stopped. Check whether it is running, then try again.");
+    button.disabled = false; button.textContent = "Reset";
+    alert("The reset was not confirmed. The SIEM may be busy or stopped. Check whether it is running, then try again.");
   }
 });
 addEventListener("hashchange", route);

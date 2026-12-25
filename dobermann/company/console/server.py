@@ -8,6 +8,7 @@ import time
 from aiohttp import web
 
 from ..attacks import Attacks, Busy
+from ..core.settings import ASSETS
 from ..webapps.base import ENV
 
 FRESH = {"Cache-Control": "no-store"}
@@ -22,6 +23,8 @@ class Console:
     async def start(self) -> None:
         app = web.Application(client_max_size=65536, middlewares=[self._guard])
         app.router.add_get("/", self.index)
+        for name in ("sans.woff2", "mono.woff2"):
+            app.router.add_get(f"/{name}", self.font)
         app.router.add_get("/api/attacks", self.report)
         app.router.add_post("/api/attacks/start", self.launch)
         app.router.add_post("/api/attacks/stop", self.halt)
@@ -60,6 +63,9 @@ class Console:
 
     async def index(self, request):
         return web.Response(text=ENV.get_template("attacks.html").render(company=self.company), content_type="text/html", headers=FRESH)
+
+    async def font(self, request):
+        return web.Response(body=(ASSETS / request.path.lstrip("/")).read_bytes(), content_type="font/woff2", headers=FRESH)
 
     async def report(self, request):
         return web.json_response(self.attacks.report(), headers=FRESH)
