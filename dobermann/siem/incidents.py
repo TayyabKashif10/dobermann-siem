@@ -1,0 +1,221 @@
+"""What people get to see: an incident with a priority, a plain title, the story in order,
+why it was raised, and what to do first. Kept in its own database beside the events."""
+from __future__ import annotations
+
+import json
+import sqlite3
+from collections import Counter
+from datetime import datetime, timezone
+from pathlib import Path
+
+from .cases import NOTABLE, STAGE, Case, features
+from .knowledge import Knowledge
+
+PRIORITIES = {1: "critical", 2: "high", 3: "medium", 4: "low"}
+STATUSES = ("open", "investigating", "resolved", "false-positive")
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS incidents(
+    id INTEGER PRIMARY KEY AUTOINCREMENT, status TEXT NOT NULL DEFAULT 'open', priority INTEGER NOT NULL, risk REAL NOT NULL, category TEXT NOT NULL,
+    title TEXT NOT NULL, who TEXT NOT NULL, first_seen TEXT NOT NULL, last_seen TEXT NOT NULL, opened_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+    tactics TEXT NOT NULL, hosts TEXT NOT NULL, users TEXT NOT NULL, sources TEXT NOT NULL, story TEXT NOT NULL, reasons TEXT NOT NULL, advice TEXT NOT NULL,
+    events TEXT NOT NULL, merged_into INTEGER, note TEXT NOT NULL DEFAULT '');
+CREATE INDEX IF NOT EXISTS incidents_seen ON incidents(last_seen);
+CREATE TABLE IF NOT EXISTS alerts(
+    id INTEGER PRIMARY KEY AUTOINCREMENT, incident INTEGER NOT NULL, raised_at TEXT NOT NULL, event_time TEXT NOT NULL, priority INTEGER NOT NULL, risk REAL NOT NULL,
+    what TEXT NOT NULL, title TEXT NOT NULL, events TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS changes(
+    id INTEGER PRIMARY KEY AUTOINCREMENT, incident INTEGER NOT NULL, at TEXT NOT NULL, status TEXT NOT NULL, note TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT NOT NULL);
+"""
+LISTS = ("tactics", "hosts", "users", "sources", "story", "reasons", "advice", "events")
+
+
+def clock(t: float) -> str:
+    moment = datetime.fromtimestamp(t, timezone.utc)
+    return moment.strftime("%Y-%m-%dT%H:%M:%S.") + f"{moment.microsecond // 1000:03d}Z"
+
+
+def category(case: Case) -> str:
+    """One name for the whole pattern, from what weighs most in it."""
+    weight = Counter()
+    kinds = {}
+    for held in case.held.values():
+        s = held.signal
+        if s.weight >= NOTABLE:
+            weight[s.tactic] = max(weight[s.tactic], s.weight)
+            kinds[s.kind] = max(kinds.get(s.kind, 0), s.weight)
+    strong = {t for t, w in weight.items() if w >= .4}
+    stages = {STAGE[t] for t in strong} - {0}
+    if len(stages) >= 3 or len(stages) == 2 and max(stages) >= 5 and min(stages) <= 2 and len(strong) >= 3:
+        return "Multi-stage intrusion"
+    rules = [("Ransomware or file destruction", ("odd-ending", "read-then-replaced", "ransom-note", "bulk-delete", "bulk-write")), ("Log tampering", ("log-altered", "cmd-log-tampering", "cmd-event-log-clear")),
+             ("Decoy touched", ("decoy-opened",)), ("Payment fraud", ("own-approval", "large-payment", "many-payments")), ("Web shell or command injection", ("web-server-shell", "command-injection", "script-upload", "script-in-uploads")),
+             ("Web attack", ("web-sqli", "web-traversal", "web-script", "web-template", "web-wrapper", "web-injection", "sql-sqli", "application-off-script", "hidden-pages", "attack-tool")),
+             ("Account takeover", ("in-after-guessing", "in-after-spraying", "reset-and-enter", "wrong-desk", "unlisted-account", "admin-odd-route")),
+             ("Password guessing", ("guessing", "slow-guessing", "spraying", "many-places", "distributed-guessing", "code-guessing", "code-pending", "lockouts")),
+             ("Stolen service password", ("found-password-used", "service-account-misuse")), ("Firewall or network change", ("firewall-change", "port-shut", "built-in-account")),
+             ("Data theft", ("bulk-read", "whole-tables", "walking-numbers", "personnel-records", "dns-tunnel", "secrets-table", "settings-read")), ("Unauthenticated access attempt", ("no-credentials",)),
+             ("Mail abuse", ("forged-sender", "lookalike-sender", "mass-mail", "mail-refused")), ("Reconnaissance", ("port-scan", "directory-harvest", "name-sweep", "unknown-names", "looking-around", "many-doors", "blocked-connection")),
+             ("Access outside role", ("refused", "many-refusals", "not-entitled", "sudo-refused"))]
+    scores = [(max((kinds.get(k, 0) for k in names), default=0), -place, title) for place, (title, names) in enumerate(rules)]
+    best = max(scores)
+    return best[2] if best[0] >= .25 else {"persistence": "Persistence on a host", "impact": "Disruption", "credential-access": "Credential theft", "exfiltration": "Data theft"}.get(
+        weight.most_common(1)[0][0] if weight else "", "Unusual behaviour")
+
+
+def priority(case: Case, know: Knowledge) -> int:
+    """How soon somebody should look: how far it got, what it can hurt, how sure we are."""
+    notable = [h.signal for h in case.held.values() if h.signal.weight >= .25]
+    done = [s for s in notable if s.success]
+    reach = max((s.weight * max(s.value, know.criticality(s.host)) for s in done), default=0)
+    stages = {STAGE[s.tactic] for s in done} - {0}
+    spread = min(1.0, max(len(stages) - 1, 0) / 3 + .15 * (max(stages, default=0) >= 5) + .1 * (len({s.host for s in done}) >= 3))
+    level = .4 * reach + .35 * spread + .25 * case.score
+    if not done:
+        return 3 if case.score > .85 and (len(notable) >= 3 or max((s.weight for s in notable), default=0) >= .8) else 4
+    if max(s.floor for s in done) >= .75 or any(s.weight >= .9 and s.value >= .7 for s in done):
+        level = max(level, .5)
+    return 1 if level >= .72 else 2 if level >= .5 else 3 if level >= .36 else 4
+
+
+def advice(case: Case, know: Knowledge) -> list[str]:
+    signals = [h.signal for h in case.held.values() if h.signal.weight >= .25]
+    kinds, tips = {s.kind for s in signals}, []
+    people = sorted({k[5:] for k in case.keys if k.startswith("user:")})
+    outside = sorted(k[3:] for k in case.keys if k.startswith("ip:") and know.inventory.zone(k[3:]) == "internet")
+    desks = sorted(k[5:] for k in case.keys if k.startswith("host:"))
+    inside = any(s.success and s.tactic not in ("discovery", "policy-violation") for s in signals)
+    if people and inside:
+        tips.append(f"Contact {', '.join(people[:3])} by phone; if they do not recognise this, disable the account and end its sessions.")
+    if outside:
+        tips.append(f"Block {', '.join(outside[:3])} at the firewall and look for other logins from there.")
+    if desks and inside:
+        tips.append(f"Isolate {', '.join(desks[:3])} until it has been examined.")
+    accounts = sorted({s.actor.user for s in signals if s.actor.kind == "service" and s.actor.user})
+    if accounts or kinds & {"found-password-used", "secret-document", "settings-read", "cmd-config-secrets"}:
+        tips.append(f"Change the password of {', '.join(accounts) or 'every account named in the opened files'}, and take it out of shared documents.")
+    if kinds & {"web-server-shell", "script-upload", "script-in-uploads", "command-injection"}:
+        tips.append("Remove the uploaded script, check the web server's files, and replace the database password it holds.")
+    if kinds & {"firewall-change", "port-shut", "device-configured"}:
+        tips.append("Compare the firewall and switch configuration with the approved one and undo the change.")
+    if kinds & {"log-altered", "cmd-log-tampering"}:
+        tips.append("Trust the copies held here, not the host's own log. Treat the host as compromised.")
+    if kinds & {"odd-ending", "read-then-replaced", "bulk-delete", "bulk-write"}:
+        tips.append("Cut write access to the share now and check last night's backup before restoring.")
+    if kinds & {"cmd-private-key", "cmd-backup-read", "backup-read"}:
+        tips.append("Replace the backup key and find every login made with it.")
+    if kinds & {"own-approval", "large-payment", "many-payments"}:
+        tips.append("Hold the payments and confirm them with the supplier by phone.")
+    return tips or ["Ask the person what they were doing. Close it as a false positive if it was their job, and the SIEM will learn from that."]
+
+
+def describe(case: Case, know: Knowledge, detector) -> dict:
+    held = sorted(case.held.values(), key=lambda h: (h.first, -h.signal.weight))
+    shown = [h for h in held if h.signal.weight >= .1] or held
+    strongest = max(held, key=lambda h: h.signal.weight).signal
+    reasons = []
+    for h in sorted(held, key=lambda h: -h.signal.weight)[:6]:      # what would the risk be without this?
+        key = (h.signal.kind, h.signal.mark)
+        del case.held[key]
+        without = detector.score(case) if case.held else 0.0
+        case.held[key] = h
+        reasons.append({"title": h.signal.title, "adds": round(max(case.score - without, 0), 3), "weight": round(h.signal.weight, 2)})
+    kind = category(case)
+    return {"priority": priority(case, know), "risk": round(case.score, 4), "category": kind, "title": f"{kind}: {strongest.title}"[:220], "who": case.name,
+            "first_seen": clock(case.first), "last_seen": clock(case.last),
+            "tactics": list(dict.fromkeys(h.signal.tactic for h in shown)), "hosts": sorted({h.signal.host for h in shown if h.signal.host}),
+            "users": sorted({h.signal.actor.user for h in shown if h.signal.actor.user} | {k[5:] for k in case.keys if k.startswith("user:")}),
+            "sources": sorted(k.split(":", 1)[1] for k in case.keys if k.startswith(("ip:", "host:", "srv:"))),
+            "story": [{"time": clock(h.first), "until": clock(h.last), "count": h.count, "kind": h.signal.kind, "tactic": h.signal.tactic, "technique": h.signal.technique, "title": h.signal.title,
+                       "weight": round(h.signal.weight, 2), "host": h.signal.host, "who": h.signal.actor.name, "success": h.signal.success, "value": round(h.signal.value, 2), "events": h.events[-40:]} for h in shown],
+            "reasons": reasons, "advice": advice(case, know), "events": sorted({e for h in held for e in h.events})}
+
+
+class Incidents:
+    def __init__(self, path: Path, read_only: bool = False) -> None:
+        self.path = Path(path)
+        if read_only:
+            self.db = sqlite3.connect(f"{self.path.resolve().as_uri()}?mode=ro", uri=True, isolation_level=None, timeout=30, check_same_thread=False)
+        else:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            self.db = sqlite3.connect(self.path, isolation_level=None, timeout=30, check_same_thread=False)
+            self.db.execute("PRAGMA journal_mode=WAL")
+            self.db.execute("PRAGMA synchronous=NORMAL")
+            self.db.executescript(SCHEMA)
+        self.db.row_factory = sqlite3.Row
+
+    def close(self) -> None:
+        self.db.close()
+
+    def meta(self, key: str, value: str | None = None) -> str | None:
+        if value is not None:
+            self.db.execute("INSERT OR REPLACE INTO meta VALUES(?, ?)", (key, value))
+            return value
+        row = self.db.execute("SELECT value FROM meta WHERE key = ?", (key,)).fetchone()
+        return row["value"] if row else None
+
+    def save(self, number: int | None, facts: dict, now: str) -> int:
+        values = {k: json.dumps(v) if k in LISTS else v for k, v in facts.items()}
+        if number is None:
+            values.update(opened_at=now, updated_at=now)
+            cursor = self.db.execute(f"INSERT INTO incidents({', '.join(values)}) VALUES({', '.join('?' * len(values))})", tuple(values.values()))
+            return cursor.lastrowid
+        values["updated_at"] = now
+        self.db.execute(f"UPDATE incidents SET {', '.join(f'{k} = ?' for k in values)} WHERE id = ?", (*values.values(), number))
+        return number
+
+    def alert(self, incident: int, facts: dict, what: str, title: str, events: list[int], when: float, now: str) -> None:
+        self.db.execute("INSERT INTO alerts(incident, raised_at, event_time, priority, risk, what, title, events) VALUES(?, ?, ?, ?, ?, ?, ?, ?)",
+                        (incident, now, clock(when), facts["priority"], facts["risk"], what, title, json.dumps(events[-60:])))
+
+    def merge(self, gone: int, into: int, now: str) -> None:
+        self.db.execute("UPDATE incidents SET merged_into = ?, status = 'resolved', updated_at = ?, note = note || ? WHERE id = ?", (into, now, f"Merged into incident {into}. ", gone))
+        self.db.execute("UPDATE alerts SET incident = ? WHERE incident = ?", (into, gone))
+
+    def set_status(self, number: int, status: str, note: str = "") -> bool:
+        if status not in STATUSES:
+            raise ValueError(f"status must be one of {', '.join(STATUSES)}")
+        now = clock(datetime.now(timezone.utc).timestamp())
+        self.db.execute("BEGIN IMMEDIATE")                      # the decision and its place in the history belong together
+        try:
+            old = self.db.execute("SELECT status, note FROM incidents WHERE id = ?", (number,)).fetchone()
+            fresh = note if old and note != old["note"] else ""
+            if old and (fresh or status != old["status"]):
+                self.db.execute("UPDATE incidents SET status = ?, note = ?, updated_at = ? WHERE id = ?", (status, note or old["note"], now, number))
+                self.db.execute("INSERT INTO changes(incident, at, status, note) VALUES(?, ?, ?, ?)", (number, now, status, fresh))
+            self.db.execute("COMMIT")
+        except BaseException:
+            self.db.execute("ROLLBACK")
+            raise
+        return old is not None
+
+    # -- reading ----------------------------------------------------------------------------
+    @staticmethod
+    def _open(row: sqlite3.Row) -> dict:
+        return {**dict(row), **{k: json.loads(row[k]) for k in LISTS if k in row.keys()}}
+
+    def get(self, number: int) -> dict | None:
+        row = self.db.execute("SELECT * FROM incidents WHERE id = ?", (number,)).fetchone()
+        return self._open(row) if row else None
+
+    def list(self, *, since: str = "", status: str = "", most: int = 4, limit: int = 200, merged: bool = False) -> list[dict]:
+        """`most` is the least urgent priority to include."""
+        where, values = ["last_seen >= ?", "priority <= ?"], [since, most]
+        if status:
+            where.append("status = ?")
+            values.append(status)
+        if not merged:
+            where.append("merged_into IS NULL")
+        rows = self.db.execute(f"SELECT * FROM incidents WHERE {' AND '.join(where)} ORDER BY status IN ('resolved', 'false-positive'), priority, last_seen DESC LIMIT ?", (*values, limit))
+        return [self._open(r) for r in rows]
+
+    def history(self, number: int) -> list[dict]:
+        """What the SIEM noticed and what people decided, in order."""
+        found = [{"at": r["raised_at"], "by": "siem", "what": r["what"], "priority": r["priority"], "text": r["title"]}
+                 for r in self.db.execute("SELECT * FROM alerts WHERE incident = ? ORDER BY id DESC LIMIT 200", (number,))]
+        found += [{"at": r["at"], "by": "analyst", "what": r["status"], "priority": None, "text": r["note"]}
+                  for r in self.db.execute("SELECT * FROM changes WHERE incident = ?", (number,))]
+        return sorted(found, key=lambda x: x["at"])
+
+    def alerts(self, since_id: int = 0, limit: int = 100) -> list[dict]:
+        return [{**dict(r), "events": json.loads(r["events"])} for r in self.db.execute("SELECT * FROM alerts WHERE id > ? ORDER BY id DESC LIMIT ?", (since_id, limit))]
