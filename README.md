@@ -141,13 +141,14 @@ With the company running, in a second terminal:
 ```
 
 Open the **dashboard** at <http://127.0.0.1:8901>. This also runs the collector, unless one is running already.
+**Clear logs and state** at the top right deletes all log lines and incidents, lets everybody back in, and forgets what was learned since training.
 
 | Page | What it is for |
 |---|---|
 | Overview | How many incidents need attention and how severe, the machines and accounts affected, log activity and the latest detections |
 | Incidents | One incident in full: what is affected, what to do first, why it has its severity, each step with its log lines, and the history. Shows who was cut off, and restores their access. Close it here, or add a note |
 | Report | "Open report" on an incident gives a page to print or save as PDF. Original log lines are left out unless you tick them, since they may contain passwords |
-| Live logs | Every log line as it arrives, in plain words, with filters. Click a line for all its fields and the original. Lines that belong to an incident link to it |
+| Live logs | Every log line as it arrives, in plain words, with filters. Click a line for all its fields and the original. Lines that belong to an incident link to it. Each line is severe (evidence in a P1 or P2 incident), suspicious (P3 or P4), unusual (something stood out, but not enough for an incident) or normal; the buttons at the top count them and show one kind |
 
 The dashboard has no login. It answers only on this PC, to whoever is using it.
 

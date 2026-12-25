@@ -13,6 +13,7 @@ from .knowledge import Knowledge
 
 ACTIVE = ("open", "investigating")
 REACH = 200_000                             # log lines one search looks back through; "older" carries on from there
+CATEGORIES = ("severe", "suspicious", "unusual", "normal")
 RANGES = {"1h": (3600, 60, 2), "6h": (6 * 3600, 360, 15), "24h": (24 * 3600, 1200, 60)}     # length, column width, seconds to keep the answer
 NOTABLE = .25
 
@@ -24,7 +25,7 @@ def importance(value: float) -> str:
 class Views:
     def __init__(self, incidents: Incidents) -> None:
         self.incidents = incidents
-        self._links: tuple = (None, {})
+        self._links: tuple = (None, {}, {})
         self._charts: dict[str, tuple[float, dict]] = {}
 
     # -- the live log -----------------------------------------------------------------------------
@@ -32,23 +33,42 @@ class Views:
         """Log line -> the incident it belongs to and that incident's priority."""
         stamp = tuple(self.incidents.db.execute("SELECT count(*), max(updated_at) FROM incidents").fetchone())
         if stamp != self._links[0]:
-            found = {}
+            found, kinds = {}, {}
             for i in sorted(self.incidents.list(limit=1000), key=lambda i: (i["status"] not in ACTIVE, i["priority"]), reverse=True):
                 found.update(dict.fromkeys(i["events"], (i["id"], i["priority"])))
-            self._links = (stamp, found)
+                kinds.update(dict.fromkeys(i["events"], "normal" if i["status"] == "false-positive" else "severe" if i["priority"] <= 2 else "suspicious"))
+            self._links = (stamp, found, kinds)
         return self._links[1]
 
+    def marks(self) -> dict[int, tuple[str, str]]:
+        """Log line -> category and reason, for every line that is not simply normal.
+        Severe: evidence in a critical or high incident. Suspicious: in a medium or low one.
+        Unusual: a sensor noticed it, but it was not enough for an incident."""
+        self.links()
+        kinds, why = self._links[2], dict(self.incidents.db.execute("SELECT event, title FROM noted").fetchall())
+        found = {e: ("unusual", title) for e, title in why.items() if e not in kinds}
+        found.update({e: (kind, why.get(e, "")) for e, kind in kinds.items() if kind != "normal"})
+        return found
+
     def log(self, store: Store | None, *, after: int | None = None, before: int | None = None, shown: int = 0, limit: int = 200,
-            text: str = "", place: str = "", user: str = "", type: str = "", outcome: str = "") -> dict:
+            text: str = "", place: str = "", user: str = "", type: str = "", outcome: str = "", category: str = "") -> dict:
         """Newest first by order of arrival. `after` follows the log without gaps, `before` goes
         further back, and `shown` is the oldest line on screen, whose links may have changed."""
         newest = (store.db.execute("SELECT max(id) FROM events").fetchone()[0] or 0) if store else 0
+        analysed, marks = min(int(self.incidents.meta("cursor") or 0), newest), self.marks()
+        if category:
+            newest = analysed                                   # nobody knows yet what the rest is
         reset = after is not None and (newest - after > 5000 or after > newest)        # far behind, or a new store
         if reset:
             after = None
         top = before - 1 if before is not None else newest
         floor = after if after is not None else max(top - REACH, 0)
+        if category in CATEGORIES[:3] and after is None:
+            floor = 0                                           # few, and looked up directly
         where, values = ["id > ?", "id <= ?"], [floor, top]
+        if category:
+            where.append(f"id {'NOT ' if category == 'normal' else ''}IN (SELECT value FROM json_each(?))")
+            values.append(json.dumps([e for e, (kind, _) in marks.items() if floor < e <= top and category in (kind, "normal")]))
         for given, clause in ((text.lower(), "instr(lower(raw), ?) > 0"), (user.lower(), "user = ?"), (type, "event_type GLOB ?"),
                               (place.lower(), "? IN (host, src_host, dest_host, src_ip, dest_ip, assigned_ip)")):
             if given:
@@ -68,8 +88,11 @@ class Views:
         lowest = rows[-1]["id"] if full and after is None else floor + 1
         oldest = (store.db.execute("SELECT min(id) FROM events").fetchone()[0] or 0) if store else 0
         links, since = self.links(), min(shown or lowest, lowest)
+        counts = Counter(kind for e, (kind, _) in marks.items() if oldest <= e <= analysed)
+        counts["normal"] = max(analysed - oldest + 1, 0) - sum(counts.values()) if oldest else 0
         return {"events": rows, "newest": newest, "reset": reset, "searched_to": lowest, "more": 0 < oldest < lowest,
-                "links": {str(e): link for e, link in links.items() if since <= e <= newest}}
+                "links": {str(e): link for e, link in links.items() if since <= e <= newest},
+                "marks": {str(e): mark for e, mark in marks.items() if since <= e <= newest}, "analysed": analysed, "counts": {c: counts[c] for c in CATEGORIES}}
 
     # -- activity over time ---------------------------------------------------------------------------
     def chart(self, store: Store | None, span: str) -> dict:

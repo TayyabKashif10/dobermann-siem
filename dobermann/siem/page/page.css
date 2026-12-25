@@ -60,8 +60,13 @@ svg{display:block;width:100%;height:auto}svg text{fill:var(--soft);font:12px "Se
 
 /* live logs */
 main.logs{max-width:none}.logs .filters label{display:grid;gap:3px}.logs>.between{margin-bottom:10px;min-height:34px}
-#log{height:calc(100vh - 210px);min-height:320px;overflow:auto;padding:0}#log th{position:sticky;top:0;background:var(--panel);z-index:1;box-shadow:0 1px var(--line)}
-#log td:first-child,#log th:first-child{padding-left:14px;border-left:3px solid transparent}#log .marked td:first-child{border-left-color:var(--c)}
+#log{height:calc(100vh - 262px);min-height:320px;overflow:auto;padding:0}#log th{position:sticky;top:0;background:var(--panel);z-index:1;box-shadow:0 1px var(--line)}
+#log td:first-child,#log th:first-child{padding-left:14px;border-left:3px solid transparent}#log .line td:first-child{border-left-color:var(--c,transparent)}
+.c-severe{--c:var(--p1)}.c-suspicious{--c:var(--p3)}.c-unusual{--c:#a78bda}
+.kind{white-space:nowrap}.kind span{color:var(--soft)}.c-severe .kind span,.c-suspicious .kind span,.c-unusual .kind span{color:var(--ink);font-weight:600}
+.c-severe .kind span::before,.c-suspicious .kind span::before,.c-unusual .kind span::before,.chip b::before{content:"";display:inline-block;width:10px;height:10px;border-radius:2px;background:var(--c);margin-right:7px}
+#chips{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:14px}.chip{padding:7px 14px}.chip b{font-weight:600}.chip span{color:var(--soft);margin-left:8px;font-variant-numeric:tabular-nums}.chip[aria-pressed=true]{border-color:var(--accent);box-shadow:inset 0 0 0 1px var(--accent)}
+.chip.c-all b::before,.chip.c-normal b::before{display:none}
 .line{cursor:pointer}.line:hover{background:var(--raised)}.line .w{min-width:260px}.line .w,.line td{max-width:720px}.plain{border:0;background:none;padding:0;color:var(--soft);font-variant-numeric:tabular-nums}
 .full td{background:var(--deep);padding:12px 18px}.full pre{border-top:1px solid var(--line);padding-top:10px}.flag{white-space:nowrap}#end{text-align:center;color:var(--soft);padding:16px;margin:0}
 dl{margin:0;display:grid;grid-template-columns:repeat(auto-fill,minmax(230px,1fr));gap:8px 20px}dt{color:var(--soft);font-size:12px}dt::first-letter{text-transform:uppercase}dd{margin:0;overflow-wrap:anywhere}

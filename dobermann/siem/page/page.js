@@ -38,6 +38,18 @@ async function tick() {
   catch (problem) { $("health").textContent = "▲ The SIEM is not answering"; $("health").className = "warn"; console.error(problem); }
   finally { busy = false; }
 }
+$("wipe").addEventListener("click", async () => {
+  if (!confirm("Clear logs and state?\n\nThis deletes all collected log lines and all incidents with their notes and history. Everyone who was cut off gets access again, and the SIEM forgets what it learned since its training.\n\nThis cannot be undone.")) return;
+  const button = $("wipe");
+  button.disabled = true; button.textContent = "Clearing";
+  try {
+    await ask("/api/clear", {});
+    location.hash = "#/"; location.reload();
+  } catch {
+    button.disabled = false; button.textContent = "Clear logs and state";
+    alert("Clearing was not confirmed. The SIEM may be busy or stopped. Check whether it is running, then try again.");
+  }
+});
 addEventListener("hashchange", route);
 addEventListener("refresh", tick);
 document.addEventListener("visibilitychange", () => { if (!document.hidden) { tick(); if (view === "logs") logs.tick(); } });

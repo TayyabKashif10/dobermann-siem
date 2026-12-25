@@ -10,7 +10,8 @@ from pathlib import Path
 
 from ..collector.store import Store
 from .baseline import Baseline
-from .cases import Case
+from .cases import NOTABLE, Case
+from .sensors import Signal
 from .detector import Detector, learn, moment
 from .incidents import Incidents, clock, culprits, describe
 from .knowledge import Knowledge
@@ -25,7 +26,7 @@ MATERIAL = .25
 
 class Engine:
     def __init__(self, state: Path, data: Path, trained: Path = FOLDER) -> None:
-        self.state, self.data = Path(state), Path(data)
+        self.state, self.data, self.trained = Path(state), Path(data), trained
         self.store = Store(self.data / "events.db", read_only=True)
         self.incidents = Incidents(self.data / "siem.db")
         self.model = Model.load(trained)
@@ -34,6 +35,7 @@ class Engine:
         self.know = Knowledge.load(self.state)
         self.detector = Detector(self.know, self.baseline, self.model)
         self.cursor = int(self.incidents.meta("cursor") or 0)
+        self.stood_out: dict[int, tuple[float, str]] = {}   # log lines a sensor noticed, for the live log
         self.waiting: deque = deque()                       # events that may turn out to be normal
         self.book_time = (self.state / "hosts.json").stat().st_mtime_ns
         self.kept_at, self.processed = time.monotonic(), 0
@@ -47,6 +49,12 @@ class Engine:
     def keep(self) -> None:
         self.habits.write_bytes(gzip.compress(json.dumps(self.baseline.dump(), separators=(",", ":")).encode()))
         self.kept_at = time.monotonic()
+
+    def _watch(self, case: Case, signal: Signal) -> None:
+        if signal.weight >= NOTABLE:
+            for event in signal.events:
+                if signal.weight > self.stood_out.get(event, (0, ""))[0]:
+                    self.stood_out[event] = (round(signal.weight, 2), signal.title)
 
     # -- reading ------------------------------------------------------------------------------
     def _events(self, after: int, until: int | None = None, limit: int = BATCH) -> list[dict]:
@@ -66,8 +74,12 @@ class Engine:
         first = self.store.db.execute("SELECT min(id) FROM events WHERE timestamp >= ? AND id <= ?", (since, self.cursor)).fetchone()[0]
         at = max((first or 1) - 1, self.cursor - 300_000)
         while events := self._events(at, self.cursor):
-            self.detector.feed(events)
+            self.detector.feed(events, self._watch)
             at = events[-1]["id"]
+        self.incidents.db.execute("BEGIN IMMEDIATE")
+        self.incidents.note(self.stood_out)
+        self.incidents.db.execute("COMMIT")
+        self.stood_out = {}
         known = {}
         for incident in self.incidents.list(since=since, limit=1000):
             known.update(dict.fromkeys(incident["events"], incident["id"]))
@@ -82,14 +94,18 @@ class Engine:
     # -- one round ----------------------------------------------------------------------------------
     def step(self) -> int:
         """Handle a batch of new events. Returns how many there were."""
+        if self.incidents.meta("clear"):
+            self.clear()
         self._reload()
         events = self._events(self.cursor)
         if events:
-            cases = self.detector.feed(events)
+            cases = self.detector.feed(events, self._watch)
             self.incidents.db.execute("BEGIN IMMEDIATE")
             try:
                 for case in cases:
                     self._raise(case)
+                self.incidents.note(self.stood_out)
+                self.stood_out = {}
                 self.cursor = events[-1]["id"]
                 self.incidents.meta("cursor", str(self.cursor))
                 self.incidents.meta("last_run", clock(time.time()))
@@ -102,6 +118,8 @@ class Engine:
         self._feedback()
         if time.monotonic() - self.kept_at > 600:
             self.keep()
+            oldest = self.store.db.execute("SELECT min(id) FROM events").fetchone()[0]
+            self.incidents.db.execute("DELETE FROM noted WHERE event < ?", (oldest or 0,))      # their lines are past retention
         return len(events)
 
     def catch_up(self) -> int:
@@ -109,6 +127,23 @@ class Engine:
         while count := self.step():
             total += count
         return total
+
+    def clear(self) -> None:
+        """Start afresh: no log lines, no incidents, nobody cut off, nobody suspected, and only the trained idea of normal.
+        The collector keeps its place in the company's logs, so old lines do not come back."""
+        newest = max(self.store.db.execute("SELECT coalesce(max(id), 0) FROM events").fetchone()[0], self.cursor)
+        store = Store(self.data / "events.db")
+        try:
+            store.db.execute("DELETE FROM events WHERE id <= ?", (newest,))
+        finally:
+            store.close()
+        self.habits.unlink(missing_ok=True)
+        self.baseline, actors = load_baseline(self.trained), self.detector.actors
+        self.detector = Detector(self.know, self.baseline, self.model)
+        self.detector.actors = self.detector.sensors.actors = actors        # who sits behind which address is no suspicion, and VPN sessions go on
+        self.waiting.clear()
+        self.cursor = newest
+        self.incidents.clear(newest)                            # last, because it also marks the request as done
 
     def _reload(self) -> None:
         try:
