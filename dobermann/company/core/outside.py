@@ -96,15 +96,18 @@ async def vpn_login(net: Outside, src: str, user: str, password: str, code: str 
 async def vpn_dial(net: Outside, src: str, tunnel: dict, host: str, port: int):
     """Open one connection through the VPN tunnel."""
     reader, writer = await net.connect(src, "vpn01", 1080)
-    user, key, name = tunnel["user"].encode(), tunnel["key"].encode(), host.encode()
-    writer.write(b"\x05\x01\x02")
-    if await reader.readexactly(2) != b"\x05\x02":
-        raise NetError("the VPN refused the tunnel")
-    writer.write(bytes([1, len(user)]) + user + bytes([len(key)]) + key)
-    if (await reader.readexactly(2))[1] != 0:
-        raise NetError("the VPN session has ended")
-    writer.write(b"\x05\x01\x00\x03" + bytes([len(name)]) + name + port.to_bytes(2, "big"))
-    if (await reader.readexactly(10))[1] != 0:
+    try:
+        user, key, name = tunnel["user"].encode(), tunnel["key"].encode(), host.encode()
+        writer.write(b"\x05\x01\x02")
+        if await reader.readexactly(2) != b"\x05\x02":
+            raise NetError("the VPN refused the tunnel")
+        writer.write(bytes([1, len(user)]) + user + bytes([len(key)]) + key)
+        if (await reader.readexactly(2))[1] != 0:
+            raise NetError("the VPN session has ended")
+        writer.write(b"\x05\x01\x00\x03" + bytes([len(name)]) + name + port.to_bytes(2, "big"))
+        if (await reader.readexactly(10))[1] != 0:
+            raise NetError(f"{host} port {port} cannot be reached through the VPN")
+    except (Exception, asyncio.CancelledError):
         writer.close()
-        raise NetError(f"{host} port {port} cannot be reached through the VPN")
+        raise
     return reader, writer

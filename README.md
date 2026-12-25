@@ -7,6 +7,8 @@ A SIEM MVP, built layer by layer.
   protocols.
 - **Layer 2: collection and normalization** — gathers every host's logs and stores
   them as one kind of event.
+- **Layer 3: detection exercises** — runs live security checks and normal controls
+  through the company interfaces so future rules have repeatable test cases.
 
 Later layers will reason about those events.
 
@@ -64,7 +66,7 @@ curl -k --socks5-hostname 127.0.0.1:1081 https://intra01.brackenfield.local/
 ```
 
 Other commands: `vpn`, `rdp`, `smb`, `hosts`, `users`, `policy`. Run any with
-`-h`, and see passwords for the lab with `users --passwords`.
+`-h`, and see the simulated company's passwords with `users --passwords`.
 
 ## Commands
 
@@ -114,6 +116,23 @@ python -m dobermann.collector search --ip 127.10.90.10 --raw
 - `siem-data/` contains whatever the logs contain, including passwords typed on
   command lines and session tokens. To start afresh, stop the collector and delete it.
 
+## Running detection exercises
+
+Start the company with `up --quiet` and run the collector in a second terminal.
+Open the operator console at <http://127.0.0.1:8900> and choose a case under
+**Detection exercises**, or choose an individual operation under **Freestyle**.
+Quiet mode makes it easier to find each run in the collected events.
+
+The catalog contains nine expected detections and two normal controls. The
+console shows the expected evidence and the result of each live step. Look for
+the native events using `dobermann.collector search` by time, source, destination,
+or event type. Expected detection outcomes live in the exercise catalog. The
+company logs and collector events use their existing formats.
+
+The file tests provision a harmless office relocation draft in the public share
+on first use. The printing cases leave a job in the simulated printer's spool,
+and the finance case leaves one pending £1 payment in the company's ERP.
+
 ## Notes and limits
 
 - **Your PC's own services show through.** Windows RPC (135), SMB (445) and any
@@ -125,7 +144,7 @@ python -m dobermann.collector search --ip 127.10.90.10 --raw
   or the `rdp` command. The Windows `mstsc` client will not drive it. File shares
   use port 4450, since Windows owns 445.
 - Virtual-disk file contents are stored lightly scrambled on disk so your
-  machine's antivirus never sees a signature in lab content (such as an uploaded
+  machine's antivirus never sees a signature in simulated company content (such as an uploaded
   web shell). The company's own tools read them back in the clear.
 
 ## Tests

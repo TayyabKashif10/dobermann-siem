@@ -304,7 +304,7 @@ async def smb_connect(net, src: str, host: str, username: str, password: str) ->
     try:
         await link.ask(op="negotiate", dialects=["DBM/1"])
         await link.ask(op="session_setup", user=username, password=password)
-    except NetError:
+    except (NetError, asyncio.CancelledError):
         link.close()
         raise
     return link
