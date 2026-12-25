@@ -135,7 +135,7 @@ class Views:
             furthest = max(done, key=lambda s: STAGE[s["tactic"]])
             if STAGE[furthest["tactic"]]:
                 said.append(f"The furthest stage reached is {furthest['tactic'].replace('-', ' ')}, step {STAGE[furthest['tactic']]} of 6 in a typical attack.")
-        said.append(f"The risk score is {int(incident['risk'] * 100)} out of 100. An incident is raised from 50.")
+        said.append(f"The risk score is {int(incident['risk'] * 100)} out of 100. It says how far this is from normal work; an incident is raised from 50.")
         return said
 
     def exposed(self, active: list[dict], know: Knowledge | None) -> dict:

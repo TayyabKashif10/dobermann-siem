@@ -9,6 +9,7 @@ from pathlib import Path
 
 import yaml
 
+from .containment import Containment
 from .core.directory import AuthResult, Directory
 from .core.fabric import RULES_FILE, Fabric
 from .core.host import Host
@@ -66,6 +67,7 @@ class Company:
             (self.state / MARKER).write_text(json.dumps({"created": time.time()}), "utf-8")
         self.credentials = json.loads((self.state / "credentials.json").read_text("utf-8"))
         self._wire()
+        self.containment = Containment(self)
 
     # -- construction ----------------------------------------------------------
     def _build_hosts(self) -> None:

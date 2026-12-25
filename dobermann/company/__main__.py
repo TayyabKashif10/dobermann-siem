@@ -1,6 +1,6 @@
 """Command line for Brackenfield Logistics, the company Dobermann protects.
 
-  up        start the company and the operator console
+  up        start the company and the attack dashboard
   reset     delete all state and rebuild from the seed
   hosts     list hosts, addresses and services
   users     list or inspect accounts
@@ -98,7 +98,7 @@ def run_up(settings: Settings, quiet: bool) -> int:
     company = Company(settings)
     loop.run_until_complete(company.start())
     out.print(f"\n[bold cyan]🐕 Dobermann[/] — [bold]{company.name}[/] is running.")
-    out.print(f"   Console:  [link]{company.console.url}[/]")
+    out.print(f"   Attacks:  [link]{company.console.url}[/]")
     out.print(f"   Hosts:    {len(company.hosts)}   Staff activity: {'off' if quiet else 'on'}")
     out.print(f"   Act as someone:  python -m dobermann.company proxy --from ws-fin-03")
     out.print("   Press Ctrl+C to stop.\n")

@@ -16,6 +16,7 @@ from .settings import OPERATOR_IP, Settings, require_loopback
 
 StreamHandler = Callable[[asyncio.StreamReader, asyncio.StreamWriter], Awaitable[None]]
 RULES_FILE = "/etc/firewall/rules.json"
+CONTAINED = "cut off by the SIEM"          # the reason the firewall logs; the SIEM knows it by this
 
 
 class NetError(OSError):
@@ -80,6 +81,7 @@ class Fabric:
         self.domain: str = inventory["company"]["domain"]
         self.rules = [Rule(**r) for r in inventory["firewall"]]
         self.isolated: set[str] = set()              # hosts whose switch port is shut
+        self.blocked: set[str] = set()               # source addresses the SIEM cut off
         self.down: set[str] = set()                  # hosts that are powered off
         self.events: deque[dict] = deque(maxlen=400)
         self.connections: list[Connection] = []
@@ -113,6 +115,8 @@ class Fabric:
         zone, src_name = self.zone(src), self.name_of.get(src, "")
         if host in self.isolated or src_name in self.isolated:
             return False, "switch port shut"
+        if src in self.blocked:
+            return False, CONTAINED
         if zone == "operator":
             return True, "operator"
         if src_name == host:

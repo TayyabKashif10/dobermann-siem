@@ -1,7 +1,7 @@
 import {$, NAMES, STATES, ask, badge, capital, count, draw, explain, hideTip, hour, isActive, keep, lasted, local, logsOf, make, outcome, place, plain, table} from "./tools.js";
 
 const MOVES = [["investigating", "Start investigating"], ["resolved", "Resolve"], ["false-positive", "False positive"], ["open", "Reopen"]];
-const HAPPENED = {opened: "Incident opened", raised: "Severity raised", joined: "Joined with another incident", evidence: "New evidence"};
+const HAPPENED = {opened: "Incident opened", raised: "Severity raised", joined: "Joined with another incident", evidence: "New evidence", "cut-off": "Cut off", restored: "Access restored"};
 const filters = {status: "active", severity: ""};
 let chosen = null, latest = null, stamp = "", draft = null, unfolded = new Set();
 
@@ -23,7 +23,7 @@ export function show(data) {
   const rows = data.incidents.filter(i => (filters.status === "all" || (filters.status === "active") === isActive(i)) && (!filters.severity || i.priority === Number(filters.severity)));
   keep($("list"), [rows, chosen], () => !rows.length ? make("p", {class: "soft"}, filters.status === "active" && !filters.severity ? "Nothing needs attention." : "No incidents match these filters.") :
     rows.map(i => make("a", {class: "card" + (isActive(i) ? "" : " closed"), href: `#/incidents/${i.id}`, "aria-current": i.id === chosen ? "true" : null},
-      make("span", {class: "top"}, badge(i.priority), make("span", {class: "soft"}, `#${i.id} ${STATES[i.status]}`)), make("b", {}, i.title), make("small", {}, i.who),
+      make("span", {class: "top"}, badge(i.priority), make("span", {class: "soft"}, `#${i.id} ${STATES[i.status]}`)), make("b", {}, i.title), make("small", {}, i.who, i.cut_off.length ? make("span", {class: "cut-tag"}, "Cut off") : null),
       make("small", {}, i.hosts.length ? `Affects ${i.hosts.slice(0, 3).join(", ")}${i.hosts.length > 3 ? ` and ${i.hosts.length - 3} more` : ""}` : ""), make("small", {}, local(i.last_seen)))));
   if (chosen) load();
 }
@@ -31,7 +31,7 @@ export function show(data) {
 async function load() {
   const id = chosen;
   try {
-    const i = await ask(`/api/incidents/${id}`), fresh = JSON.stringify([id, i.updated_at, i.evidence.length, i.affected]);
+    const i = await ask(`/api/incidents/${id}`), fresh = JSON.stringify([id, i.updated_at, i.evidence.length, i.affected, i.responses]);
     if (id !== chosen || !$("detail") || fresh === stamp) return;
     stamp = fresh;
     const typing = document.activeElement?.id === "note";
@@ -57,6 +57,7 @@ function detail(i) {
     make("div", {class: "top"}, badge(i.priority), make("span", {class: "state"}, STATES[i.status]), make("span", {class: "soft"}, `Incident ${i.id}`), make("a", {class: "button", href: `#/incidents/${i.id}/report`}, "Open report")),
     make("h2", {}, i.title), make("p", {class: "summary"}, summary(i)),
     i.merged_into ? make("p", {class: "notice"}, "This became part of ", make("a", {href: `#/incidents/${i.merged_into}`}, `incident ${i.merged_into}`), ".") : null,
+    cutOff(i),
     decide(i),
     part("Affected", affected(i.affected, true)),
     make("div", {class: "pair"}, part("What to do first", make("ol", {}, i.advice.map(a => make("li", {}, a)))), part(`Why it is ${NAMES[i.priority]}`, make("ul", {}, i.why.map(w => make("li", {}, w))))),
@@ -67,6 +68,20 @@ function detail(i) {
   ].filter(Boolean);
 }
 const part = (title, ...inside) => make("section", {class: "part"}, make("h3", {}, title), ...inside);
+
+const KINDS = {account: "account disabled, sessions ended", machine: "workstation blocked", address: "internet address blocked"};
+function cutOff(i) {
+  const held = i.responses.filter(r => ["wanted", "cut", "restoring"].includes(r.state)), problem = make("span", {class: "bad", role: "alert"});
+  if (!held.length) return i.responses.some(r => r.state === "restored") ? make("p", {class: "notice"}, "Everyone who was cut off has access again.") : null;
+  const waiting = held.some(r => r.state === "wanted"), back = held.some(r => r.state === "restoring");
+  const send = async () => {
+    try { await ask(`/api/incidents/${i.id}/restore`, {}); stamp = ""; dispatchEvent(new Event("refresh")); }
+    catch { problem.textContent = "That did not work. Check that the SIEM is running and try again."; }
+  };
+  return make("div", {class: "cut"}, make("div", {}, make("b", {}, back ? "Restoring access" : waiting ? "Cutting off" : "Cut off by the SIEM"),
+    make("ul", {}, held.map(r => { const [kind, name] = r.target.split(/:(.*)/); return make("li", {}, make("strong", {}, name), ` ${KINDS[kind]}`, r.done_at && r.state === "cut" ? ` at ${hour(r.done_at)}` : ""); }))),
+    make("button", {disabled: back, onclick: send}, "Restore access"), problem);
+}
 
 function decide(i) {
   const note = make("input", {id: "note", placeholder: "Note for the history (optional)", "aria-label": "Note", maxlength: 500, oninput: () => { draft = note.value; }}), problem = make("p", {class: "bad", role: "alert"});

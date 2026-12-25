@@ -1,73 +1,82 @@
-"""Decides how risky a case is. Two opinions are combined: the evidence the sensors
-collected, added up by a fixed rule, and a gradient-boosted model that has seen
-thousands of attacks and ordinary days. Some findings also set a floor, because no
-statistics should talk an analyst out of a wiped log."""
+"""Decides how risky a case is: by how far it is from anything ordinary work looks like.
+
+This is anomaly detection. The model is fitted to cases of normal work only and never sees
+an attack. It keeps their average, their spread and how their features vary together, and
+measures the Mahalanobis distance of a new case from that. Every kind of work counts the
+same, however often it was recorded. How the limit is set: see train.py.
+
+Separate from it, a few findings set a least risk (the feature `floor`): a policy decision,
+because no statistics should talk an analyst out of a wiped log."""
 from __future__ import annotations
 
 import json
-import math
 from pathlib import Path
 
 import numpy as np
-import xgboost as xgb
 
-from .cases import FEATURES, RISING
+from .cases import FEATURES
 
 FOLDER = Path(__file__).parent / "trained"
-SETTINGS = {"objective": "binary:logistic", "eval_metric": "logloss", "max_depth": 4, "eta": .08, "subsample": .8, "colsample_bytree": .6, "min_child_weight": 6, "lambda": 4, "gamma": .2,
-            "monotone_constraints": "(" + ",".join("1" if f in RISING else "0" for f in FEATURES) + ")", "nthread": 4, "seed": 7}
-FOREST = {**SETTINGS, "eta": 1.0, "num_parallel_tree": 200, "max_depth": 7, "colsample_bynode": .3, "colsample_bytree": 1.0, "subsample": .7, "min_child_weight": 4, "gamma": 0, "lambda": 1}
-EVIDENCE, FLOOR = FEATURES.index("evidence"), FEATURES.index("floor")
+FLOOR = FEATURES.index("floor")
+# The floor is a verdict, not an observation. And being a contractor is not odd behaviour: what counts is what somebody does.
+INPUTS = [n for n, f in enumerate(FEATURES) if f != "floor" and not f.startswith("is_")]
+STEEP = 4                           # how fast the risk rises around the limit
 
 
-def logit(p: float) -> float:
-    p = min(max(p, 1e-5), 1 - 1e-5)
-    return math.log(p / (1 - p))
+def normal_only(samples: list[dict]) -> list[dict]:
+    """The promise this rests on: nothing hostile takes part in making the model."""
+    if wrong := sorted({s["family"] for s in samples if s["hostile"]}):
+        raise ValueError(f"the model may only learn from normal work, not from: {', '.join(wrong)}")
+    return samples
 
 
 class Model:
-    """`mix` is the weight of the learned opinion; `cut` is the blended value that means 0.5."""
+    def __init__(self, mean: np.ndarray, scale: np.ndarray, inverse: np.ndarray, limit: float = 1.0, info: dict | None = None) -> None:
+        self.mean, self.scale, self.inverse, self.limit, self.info = mean, scale, inverse, limit, info or {}
 
-    def __init__(self, boosters: list[xgb.Booster], mix: float = .6, cut: float = .0, info: dict | None = None) -> None:
-        self.boosters, self.mix, self.cut, self.info = boosters, mix, cut, info or {}
-        for booster in boosters:
-            booster.set_param({"nthread": 1})
+    @classmethod
+    def fit(cls, samples: list[dict], narrowest: float = .1, ridge: float = .1) -> "Model":
+        """`samples` are normal sessions, each with the feature rows of its cases under `fit`.
+        `narrowest` is the spread assumed for a feature that hardly varies, `ridge` how much
+        room is left for combinations never seen; train.py chooses both."""
+        kinds: dict[str, list] = {}
+        for s in normal_only(samples):
+            if len(s["fit"]):
+                kinds.setdefault(s["family"], []).append(s["fit"])
+        tables = [np.concatenate(k).astype(float)[:, INPUTS] for k in kinds.values()]
+        rows, weight = np.concatenate(tables), np.concatenate([np.full(len(t), 1 / len(t) / len(tables)) for t in tables])
+        mean = weight @ rows
+        spread = ((rows - mean) * weight[:, None]).T @ (rows - mean)
+        scale = np.maximum(np.sqrt(np.diag(spread)), narrowest)
+        return cls(mean, scale, np.linalg.inv(spread / np.outer(scale, scale) + ridge * np.eye(len(INPUTS))))
 
-    def learned(self, rows: np.ndarray) -> np.ndarray:
-        """Average of the boosted trees and the random forest, as log-odds."""
-        return np.mean([np.clip(b.inplace_predict(rows, predict_type="margin"), -7, 7) for b in self.boosters], axis=0)
+    def likelihood(self, rows: np.ndarray) -> float:
+        """How well this model expects these cases (mean log-likelihood, but for a constant)."""
+        size = 2 * np.log(self.scale).sum() - np.linalg.slogdet(self.inverse)[1]
+        return float(-.5 * (np.mean(self.distance(rows) ** 2) + size))
 
-    def blend(self, rows: np.ndarray) -> np.ndarray:
-        """Log-odds of being hostile; 0 is the point where an incident is raised."""
-        rows = np.asarray(rows, dtype=np.float32)
-        fixed = np.array([logit(e) for e in rows[:, EVIDENCE]])
-        both = self.mix * self.learned(rows) + (1 - self.mix) * np.clip(fixed, -7, 7) - self.cut
-        least = np.where(rows[:, FLOOR] > 0, [logit(max(f, 1e-3)) for f in rows[:, FLOOR]], -99)
-        return np.maximum(both, least)
+    def distance(self, rows: np.ndarray) -> np.ndarray:
+        off = (np.asarray(rows, float)[:, INPUTS] - self.mean) / self.scale
+        return np.sqrt(np.maximum(np.einsum("ij,jk,ik->i", off, self.inverse, off), 0))
+
+    def risks(self, rows: np.ndarray, floors: bool = True) -> np.ndarray:
+        """0 to 1, and 0.5 exactly at the limit, where an incident is raised."""
+        far = (np.maximum(self.distance(rows), 1e-9) / self.limit) ** STEEP
+        found = far / (1 + far)
+        return np.maximum(found, np.asarray(rows, float)[:, FLOOR]) if floors else found
 
     def risk(self, row: list[float]) -> float:
-        return float(1 / (1 + math.exp(-self.blend(np.array([row]))[0])))
+        return float(self.risks(np.array([row]))[0])
 
-    # -- making and keeping ------------------------------------------------------------
-    @classmethod
-    def train(cls, rows: np.ndarray, labels: np.ndarray, weights: np.ndarray, rounds: int = 180, **more) -> "Model":
-        data = xgb.DMatrix(rows, label=labels, weight=weights, feature_names=list(FEATURES))
-        return cls([xgb.train(SETTINGS, data, rounds), xgb.train(FOREST, data, 1)], **more)
-
+    # -- keeping it ------------------------------------------------------------------
     def save(self, folder: Path = FOLDER) -> None:
         folder.mkdir(parents=True, exist_ok=True)
-        for name, booster in zip(("boosted", "forest"), self.boosters):
-            booster.save_model(folder / f"{name}.ubj")
-        (folder / "model.json").write_text(json.dumps({"mix": self.mix, "cut": self.cut, "features": FEATURES, **self.info}, indent=1), "utf-8")
+        (folder / "model.json").write_text(json.dumps({"features": FEATURES, "limit": self.limit, "mean": self.mean.tolist(), "scale": self.scale.tolist(),
+                                                       "inverse": self.inverse.tolist(), **self.info}), "utf-8")
 
     @classmethod
     def load(cls, folder: Path = FOLDER) -> "Model":
         info = json.loads((folder / "model.json").read_text("utf-8"))
-        if info.pop("features") != FEATURES:
+        if info.pop("features") != FEATURES or "inverse" not in info:
             raise RuntimeError("the trained model does not fit this version; run: python -m dobermann.siem train")
-        boosters = []
-        for name in ("boosted", "forest"):
-            booster = xgb.Booster()
-            booster.load_model(folder / f"{name}.ubj")
-            boosters.append(booster)
-        return cls(boosters, info.pop("mix"), info.pop("cut"), info)
+        return cls(*(np.array(info.pop(k)) for k in ("mean", "scale", "inverse")), info.pop("limit"), info)

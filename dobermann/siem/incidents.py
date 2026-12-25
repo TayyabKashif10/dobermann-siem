@@ -25,6 +25,9 @@ CREATE TABLE IF NOT EXISTS alerts(
     what TEXT NOT NULL, title TEXT NOT NULL, events TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS changes(
     id INTEGER PRIMARY KEY AUTOINCREMENT, incident INTEGER NOT NULL, at TEXT NOT NULL, status TEXT NOT NULL, note TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS responses(
+    id INTEGER PRIMARY KEY AUTOINCREMENT, incident INTEGER NOT NULL, target TEXT NOT NULL, state TEXT NOT NULL, asked_at TEXT NOT NULL, done_at TEXT);
+CREATE INDEX IF NOT EXISTS responses_incident ON responses(incident);
 CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT NOT NULL);
 """
 LISTS = ("tactics", "hosts", "users", "sources", "story", "reasons", "advice", "events")
@@ -86,11 +89,11 @@ def advice(case: Case, know: Knowledge) -> list[str]:
     desks = sorted(k[5:] for k in case.keys if k.startswith("host:"))
     inside = any(s.success and s.tactic not in ("discovery", "policy-violation") for s in signals)
     if people and inside:
-        tips.append(f"Contact {', '.join(people[:3])} by phone; if they do not recognise this, disable the account and end its sessions.")
+        tips.append(f"Contact {', '.join(people[:3])} by phone; if they do not recognise this, keep the account disabled.")
     if outside:
-        tips.append(f"Block {', '.join(outside[:3])} at the firewall and look for other logins from there.")
+        tips.append(f"Keep {', '.join(outside[:3])} blocked at the firewall and look for other logins from there.")
     if desks and inside:
-        tips.append(f"Isolate {', '.join(desks[:3])} until it has been examined.")
+        tips.append(f"Keep {', '.join(desks[:3])} off the network until it has been examined.")
     accounts = sorted({s.actor.user for s in signals if s.actor.kind == "service" and s.actor.user})
     if accounts or kinds & {"found-password-used", "secret-document", "settings-read", "cmd-config-secrets"}:
         tips.append(f"Change the password of {', '.join(accounts) or 'every account named in the opened files'}, and take it out of shared documents.")
@@ -107,6 +110,25 @@ def advice(case: Case, know: Knowledge) -> list[str]:
     if kinds & {"own-approval", "large-payment", "many-payments"}:
         tips.append("Hold the payments and confirm them with the supplier by phone.")
     return tips or ["Ask the person what they were doing. Close it as a false positive if it was their job, and the SIEM will learn from that."]
+
+
+def culprits(case: Case, know: Knowledge) -> list[str]:
+    """Whom to cut off: the accounts, workstations and internet addresses that did something
+    notable. Not the accounts that were attacked, and not servers or service accounts."""
+    found = []
+    for held in sorted(case.held.values(), key=lambda h: -h.signal.weight):
+        if held.signal.weight < NOTABLE:
+            continue
+        linked = held.signal.link if held.signal.kind == "reset-and-enter" else ()      # both the helper and the account they took
+        for key in dict.fromkeys(held.signal.actor.keys + linked):
+            kind, _, name = key.partition(":")
+            if kind == "user" and know.kind(name) in ("employee", "admin", "contractor", "unknown"):
+                found.append(f"account:{name}")
+            elif kind == "host" and name in know.owner:
+                found.append(f"machine:{name}")
+            elif kind == "ip" and know.inventory.zone(name) == "internet":
+                found.append(f"address:{name}")
+    return list(dict.fromkeys(found))
 
 
 def describe(case: Case, know: Knowledge, detector) -> dict:
@@ -171,6 +193,46 @@ class Incidents:
     def merge(self, gone: int, into: int, now: str) -> None:
         self.db.execute("UPDATE incidents SET merged_into = ?, status = 'resolved', updated_at = ?, note = note || ? WHERE id = ?", (into, now, f"Merged into incident {into}. ", gone))
         self.db.execute("UPDATE alerts SET incident = ? WHERE incident = ?", (into, gone))
+        self.db.execute("UPDATE responses SET incident = ? WHERE incident = ?", (into, gone))
+
+    # -- cutting off. A row is wanted (or noted, if only reported), then cut, then restoring, then restored.
+    def cut_off(self, incident: int, targets: list[str], now: str, really: bool = True, again: bool = True) -> None:
+        """Ask for whoever is not cut off for this incident yet. Someone who was let back in only goes out `again` for something new that worked."""
+        done = "'wanted', 'cut', 'noted', 'reported'" + ("" if again else ", 'restoring', 'restored'")
+        held = {r["target"] for r in self.db.execute(f"SELECT target FROM responses WHERE incident = ? AND state IN ({done})", (incident,))}
+        self.db.executemany("INSERT INTO responses(incident, target, state, asked_at) VALUES(?, ?, ?, ?)", [(incident, t, "wanted" if really else "noted", now) for t in targets if t not in held])
+
+    def restore(self, incident: int, shared: bool = True) -> None:
+        """Let everybody of this incident back in. Without `shared`, except those another open incident also wants out."""
+        more = "" if shared else """ AND target NOT IN (SELECT r.target FROM responses r JOIN incidents i ON i.id = r.incident
+                                WHERE r.incident != responses.incident AND r.state IN ('wanted', 'cut') AND i.status IN ('open', 'investigating'))"""
+        self.db.execute(f"UPDATE responses SET state = 'restoring' WHERE incident = ? AND state IN ('wanted', 'cut'){more}", (incident,))
+
+    def orders(self) -> list[dict]:
+        """What the company has not been told yet, one order per incident and kind."""
+        found: dict[tuple, dict] = {}
+        for r in self.db.execute("SELECT r.*, i.priority, i.title FROM responses r JOIN incidents i ON i.id = r.incident WHERE r.state IN ('wanted', 'noted', 'restoring') ORDER BY r.id"):
+            do = {"wanted": "cut", "noted": "report", "restoring": "restore"}[r["state"]]
+            order = found.setdefault((r["incident"], do), {"do": do, "incident": r["incident"], "priority": r["priority"], "title": r["title"], "keys": [], "rows": []})
+            order["keys"].append(r["target"])
+            order["rows"].append(r["id"])
+        return list(found.values())
+
+    def confirmed(self, orders: list[dict], held: set[str]) -> None:
+        """The company did as it was told, and `held` is who is cut off there now."""
+        now = clock(datetime.now(timezone.utc).timestamp())
+        for order in orders:
+            was = {"cut": "wanted", "report": "noted", "restore": "restoring"}[order["do"]]
+            for row, key in zip(order["rows"], order["keys"]):
+                state = "reported" if order["do"] == "report" else "restored" if order["do"] == "restore" else "cut" if key in held else "refused"
+                self.db.execute("UPDATE responses SET state = ?, done_at = ? WHERE id = ? AND state = ?", (state, now, row, was))
+        for r in self.db.execute("SELECT id, target FROM responses WHERE state = 'cut'").fetchall():
+            if r["target"] not in held:                          # let back in on the company's side
+                self.db.execute("UPDATE responses SET state = 'restored', done_at = ? WHERE id = ? AND state = 'cut'", (now, r["id"]))
+
+    def responses(self, incident: int | None = None) -> list[dict]:
+        where, values = ("WHERE incident = ?", (incident,)) if incident else ("", ())
+        return [dict(r) for r in self.db.execute(f"SELECT * FROM responses {where} ORDER BY id", values)]
 
     def set_status(self, number: int, status: str, note: str = "") -> bool:
         if status not in STATUSES:
@@ -183,6 +245,8 @@ class Incidents:
             if old and (fresh or status != old["status"]):
                 self.db.execute("UPDATE incidents SET status = ?, note = ?, updated_at = ? WHERE id = ?", (status, note or old["note"], now, number))
                 self.db.execute("INSERT INTO changes(incident, at, status, note) VALUES(?, ?, ?, ?)", (number, now, status, fresh))
+                if status == "false-positive" and old["status"] != status:
+                    self.restore(number, shared=False)
             self.db.execute("COMMIT")
         except BaseException:
             self.db.execute("ROLLBACK")
@@ -215,6 +279,13 @@ class Incidents:
                  for r in self.db.execute("SELECT * FROM alerts WHERE incident = ? ORDER BY id DESC LIMIT 200", (number,))]
         found += [{"at": r["at"], "by": "analyst", "what": r["status"], "priority": None, "text": r["note"]}
                   for r in self.db.execute("SELECT * FROM changes WHERE incident = ?", (number,))]
+        steps: dict[tuple, list[str]] = {}
+        for r in self.responses(number):
+            if r["state"] in ("cut", "restoring", "restored") and r["done_at"]:
+                steps.setdefault((r["asked_at"], "cut-off"), []).append(r["target"].partition(":")[2])
+            if r["state"] == "restored":
+                steps.setdefault((r["done_at"], "restored"), []).append(r["target"].partition(":")[2])
+        found += [{"at": at, "by": "siem", "what": what, "priority": None, "text": ", ".join(names)} for (at, what), names in steps.items()]
         return sorted(found, key=lambda x: x["at"])
 
     def alerts(self, since_id: int = 0, limit: int = 100) -> list[dict]:

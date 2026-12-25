@@ -115,4 +115,6 @@ def habits(know: Knowledge, event: dict) -> list[tuple[str, str]]:
         found = [(f"files:{peers}", f"{kind}:{str(details.get('path', '')).lstrip('/').split('/')[0]}")]
     elif kind.startswith(("app.", "account.", "mail.", "privilege.", "service.", "task.", "config.", "print.", "directory.")):
         found = [(f"act:{peers}", kind)]
+        if kind == "app.record_updated" and not str(details.get("value", "")).isdigit():
+            found.append((f"value:{details.get('module')}", str(details.get("value"))))
     return found

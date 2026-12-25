@@ -3,17 +3,20 @@ import json
 import re
 from datetime import datetime, timedelta, timezone
 
+import numpy as np
 import pytest
 
 from dobermann.collector.store import Store
+from dobermann.company.core.settings import PROJECT
 from dobermann.company.exercises import SCENARIOS
+from dobermann.siem.cases import FEATURES
 from dobermann.siem.detector import Detector
 from dobermann.siem.engine import Engine
 from dobermann.siem.evaluate import evaluate
 from dobermann.siem.knowledge import Knowledge
 from dobermann.siem.metrics import area, equal_error
-from dobermann.siem.model import Model
-from dobermann.siem.train import load_baseline
+from dobermann.siem.model import FLOOR, Model
+from dobermann.siem.train import load_baseline, set_limit
 
 START = datetime(2026, 11, 3, 9, tzinfo=timezone.utc)
 
@@ -106,6 +109,74 @@ def test_metrics():
     assert area([1, 3, 2, 4], [False, False, True, True]) == .75
 
 
+def sessions(rows, hostile=False):
+    return [{"family": "made up", "hostile": hostile, "fit": rows, "rows": rows}]
+
+
+def test_the_model_learns_from_normal_work_only():
+    rows = np.random.default_rng(1).random((200, len(FEATURES)))
+    rows[:, FLOOR] = 0
+    model = Model.fit(sessions(rows))
+    with pytest.raises(ValueError, match="made up"):
+        Model.fit(sessions(rows) + sessions(rows, hostile=True))
+    with pytest.raises(ValueError, match="made up"):
+        set_limit(sessions(rows, hostile=True), np.ones(1))
+    model.limit = float(np.quantile(model.distance(rows), .99))
+    assert np.mean(model.risks(rows) >= .5) <= .02 and model.risks(rows + 5).min() > .9
+    ordinary = rows[model.distance(rows).argmin()].copy()
+    ordinary[FLOOR] = .8
+    assert model.risk(ordinary) == .8 and model.risks(ordinary[None], floors=False)[0] < .5
+
+
+def test_xgboost_is_gone():
+    files = [PROJECT / "requirements.txt", *(PROJECT / "dobermann").rglob("*.py")]
+    assert not [f for f in files if "xgboost" in f.read_text("utf-8").lower()]
+
+
+# -- harmless work and the attack that looks like it ---------------------------------------------
+def changes(scene, user, module, values):
+    return [scene.event("app.record_updated", n * 20, host="erp01", source="erp", outcome="success", user=user.username, src_ip=scene.desk(user), details={"module": module, "record": n, "value": v}) for n, v in enumerate(values)]
+
+
+def test_a_stocktake_is_not_tampering(co, scene):
+    user = co.user(dept="warehouse")
+    assert scene.worst(changes(scene, user, "inventory", [str(7 * n + 3) for n in range(20)])).score < .5
+    assert scene.worst(changes(scene, co.user(dept="warehouse", index=1), "inventory", ["0"] * 20)).score > .5
+
+
+def files(scene, user, *steps):
+    return [scene.event(f"file.{verb}", n, host="files01", source="samba", outcome="success", user=user.username, src_ip=scene.desk(user), dest_host="files01", dest_service="smb", details={"path": path})
+            for n, (verb, path) in enumerate(steps)]
+
+
+def test_replacing_own_files_is_not_destroying_other_peoples(co, scene):
+    names = [f"projects/Note {n}.txt" for n in range(8)]
+    rewritten = [step for name in names for step in (("read", name), ("write", name), ("delete", name))]
+    mine = scene.worst(files(scene, co.user(dept="sales"), *[("write", n) for n in names], *rewritten))
+    theirs = scene.worst(files(scene, co.user(dept="sales", index=1), *rewritten))
+    assert "read-then-replaced" not in kinds(mine) and "read-then-replaced" in kinds(theirs)
+    assert mine.score < .5 < theirs.score
+
+
+def test_borrowing_a_desk_is_not_using_an_account_of_another(co, scene):
+    owner, colleague, stranger = co.user(dept="sales"), co.user(dept="sales", index=1), co.user(dept="hr")
+    assert scene.worst([scene.entered(0, colleague.username, scene.desk(owner))]).score < .5
+    assert scene.worst([scene.entered(9000, stranger.username, scene.desk(owner))]).score > .5
+
+
+def test_the_mail_server_is_not_blamed_for_everybodys_mail(co, scene):
+    relayed = [scene.event("mail.delivered", n, host="mail01", source="mail", outcome="success", src_ip=co.ip("mail01"), src_host="mail01", details={"from": f"a@{scene.know.domain}", "to": [f"p{n}@{scene.know.domain}"]}) for n in range(40)]
+    assert not scene.detector.feed(relayed)
+
+
+def test_the_kept_back_work_is_never_learned():
+    from dobermann.siem.lab.routines import KEPT_BACK, ROUTINES
+    from dobermann.siem.model import FOLDER
+    measured = json.loads((FOLDER / "model.json").read_text("utf-8"))["measured"]
+    assert KEPT_BACK <= set(ROUTINES) and set(measured["blind_kinds"]) == KEPT_BACK
+    assert not KEPT_BACK & (set(measured["unknown_kinds"]) | set(measured["false_kinds"]))
+
+
 # -- the live engine -----------------------------------------------------------------------
 @pytest.fixture
 def live(co, tmp_path):
@@ -172,6 +243,37 @@ def test_a_false_positive_teaches(co, scene, live):
     filed(store, [refused(9 * 86400)])
     engine.catch_up()
     assert len(engine.incidents.list()) == 1
+
+
+def test_who_is_cut_off_and_let_back_in(co, scene, live):
+    store, start = live
+    user, victim, ip = co.user(dept="warehouse"), co.user(dept="sales").username, co.outside(77)
+    keys = {f"account:{user.username}", f"machine:{user.workstation}"}
+    filed(store, [decoy(scene, 0, user)] + [scene.failed(n, victim, ip) for n in range(8)])
+    engine = start()
+    engine.catch_up()
+    book = engine.incidents
+    orders = {o["incident"]: o for o in book.orders()}
+    mine = next(n for n, o in orders.items() if set(o["keys"]) == keys)
+    assert any(o["keys"] == [f"address:{ip}"] for o in orders.values()), "the attacked account is not punished"
+    book.confirmed(book.orders(), {k for o in orders.values() for k in o["keys"]})
+    assert not book.orders() and {r["state"] for r in book.responses(mine)} == {"cut"}
+
+    book.restore(mine)
+    [back] = book.orders()
+    assert back["do"] == "restore" and set(back["keys"]) == keys
+    book.confirmed([back], {f"address:{ip}"})
+    refused = scene.event("network.connection.denied", 200, host="fw01", source="firewall", outcome="denied", src_ip=scene.desk(user), dest_host="files01", dest_port=4450, reason="cut off by the SIEM")
+    filed(store, [refused])
+    engine.catch_up()
+    assert not book.orders(), "our own blocking is not evidence"
+    filed(store, [decoy(scene, 300, user)])
+    engine.catch_up()
+    assert [o["do"] for o in book.orders()] == ["cut"], "doing it again is"
+    book.confirmed(book.orders(), {f"address:{ip}", *keys})
+    book.set_status(mine, "false-positive")
+    assert [o["do"] for o in book.orders()] == ["restore"]
+    assert [h["what"] for h in book.history(mine)].count("cut-off") == 2
 
 
 # -- the catalogue, played live with staff at work ------------------------------------------------

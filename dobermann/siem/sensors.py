@@ -11,6 +11,7 @@ from dataclasses import dataclass, field
 
 from .actors import FRONTS, Actor, Actors, kind_of_person
 from .baseline import Baseline, origin_class, refusal
+from ..company.core.fabric import CONTAINED
 from .knowledge import Knowledge
 from .language import (DISCOVERY, METACHARACTERS, PROBE_PATHS, SCANNERS, SCRIPTS, opens_the_firewall, program, read_sql, shell_traits, sql_shape,
                        web_shape, web_traits)
@@ -184,14 +185,19 @@ class Sensors:
         strange = self.base.novelty(f"login:{know.peers(user)}", f"{origin}>{service}")
         bits = self.base.bits(f"login:{know.peers(user)}", f"{origin}>{service}")
         if kind == "unknown":
-            self.say("unlisted-account", "initial-access", .72, f"{user} logged in but belongs to nobody who works here", "T1078.002", value=.4)
+            self.say("unlisted-account", "initial-access", .72, f"{user} logged in but belongs to nobody who works here", "T1078.002", value=.4, floor=.6)
         elif kind == "service" and strange > .15:
             self.say("service-account-misuse", "lateral-movement", .3 + .5 * strange, f"Service account {user} was used from {host or zone} for {service}", "T1078.002", bits=bits, mark=f"{user}{service}", value=.5)
         elif host in know.owner and not own and kind in ("employee", "admin", "contractor"):
-            self.say("wrong-desk", "lateral-movement", .6 if kind != "contractor" else .5, f"{user} logged in at {host}, the desk of {know.owner[host]}", "T1078", mark=user, value=.3, link=(f"user:{user}", f"host:{host}"))
+            # Borrowing an absent colleague's desk happens, and IT visits people. Two others taking turns at one desk is something else.
+            owner = know.owner[host]
+            absent = not any(x[1] == source for x in self.memory.recent("place", f"user:{owner}", self.t, 8 * HOUR))
+            borrowed = know.dept(user) == "it" or know.peers(user) == know.peers(owner) and absent
+            self.say("wrong-desk", "lateral-movement", .25 if borrowed else .6 if kind != "contractor" else .5, f"{user} logged in at {host}, the desk of {know.owner[host]}", "T1078", mark=user, value=.3, floor=0 if borrowed or kind == "contractor" else .55, link=(f"user:{user}", f"host:{host}"))
         elif kind == "admin" and (zone in ("internet", "vpn") or strange > .5):
             approved = host == know.jump                        # the jump host is the way they are meant to come
-            self.say("admin-odd-route", "privilege-escalation", .12 if approved else .5, f"Administrator {user} logged in to {e.get('dest_host')} from {host or zone}", "T1078.002", bits=bits, value=.6)
+            themselves = zone == "vpn" and f"user:{user.removeprefix('adm-')}" in self.actor.keys and e.get("dest_host") == know.jump
+            self.say("admin-odd-route", "privilege-escalation", .12 if approved else .25 if themselves else .5, f"Administrator {user} logged in to {e.get('dest_host')} from {host or zone}", "T1078.002", bits=bits, value=.6)
         elif strange > .5:
             self.say("odd-login", "initial-access", .28 * strange, f"Unusual for {know.peers(user)}: {service} from {host or zone}", "T1078", bits=bits, mark=service)
         if zone == "internet" and service in ("vpnportal", "webmail"):
@@ -273,6 +279,8 @@ class Sensors:
 
     # -- network ---------------------------------------------------------------------------------
     def dropped(self, e, d) -> None:
+        if e.get("reason") == CONTAINED:                          # our own doing, not news about them
+            return
         source = e.get("src_host") if e.get("src_host") in self.know.servers else e.get("src_zone") or "-"
         target, port = e.get("dest_host") or e.get("dest_ip") or "?", e.get("dest_port")
         label = target if target in self.know.servers else "workstation"
@@ -343,7 +351,9 @@ class Sensors:
             self.say("script-upload", "persistence", .82, f"{e.get('user')} uploaded a program to the web server: {name[:60]}", "T1505.003", value=.6)
         else:
             count = self.recall("uploads", name, HOUR)
-            self.say("upload", "exfiltration", .22 if re.search(r"\.(zip|7z|rar|tar|gz|sql|db|bak)$", name, re.I) else grade(len(count), (1, .03), (6, .2), (15, .5)), f"{e.get('user')} uploaded {name[:60]}", "T1567", mark=name)
+            packed = re.search(r"\.(zip|7z|rar|tar|gz|sql|db|bak)$", name, re.I)
+            self.say("upload", "exfiltration", .22 if packed else grade(len(count), (1, .03), (10, .14), (30, .5)), f"{e.get('user')} uploaded {name[:60]}" + (f" and {len(count) - 1} more within the hour" if len(count) > 1 else ""), "T1567",
+                     mark=name if packed else "")
 
     # -- files ------------------------------------------------------------------------------------
     def file(self, e, d) -> None:
@@ -364,6 +374,8 @@ class Sensors:
                 self.memory.add("secret", self.key, self.t, path, e["id"])
                 self.say("secret-document", "credential-access", .24, f"'{path}', a document with a password or account in it, was opened", "T1552.001", value=.6)
             read = self.recall("read", path, 1800)
+            made = self._made()
+            read = [x for x in read if x[1] not in made]       # reading back one's own work is not collecting
             folders = {x[1].rsplit("/", 1)[0] for x in read}
             self.say("bulk-read", "collection", grade(distinct(read), (6, .12), (8, .35), (12, .62), (20, .85), (40, .95)), f"{distinct(read)} files from {len(folders)} folders read within half an hour", "T1039", events=ids(read), value=level)
             if level >= .5:
@@ -371,8 +383,11 @@ class Sensors:
                 self.say("sensitive-read", "collection", .03 + .05 * level, f"'{path}' was read", "T1039", mark=path, value=level)
         elif verb == "write":
             wrote = self.recall("write", path, 1800)
-            self.say("bulk-write", "impact", grade(distinct(wrote), (6, .15), (9, .45), (15, .75), (30, .92)), f"{distinct(wrote)} files written within half an hour", "T1486", events=ids(wrote), value=level)
             ending = path.rsplit(".", 1)[-1].lower() if "." in path.rsplit("/", 1)[-1] else ""
+            before = {x[1] for x in self.memory.recent("read", self.key, self.t, 1800)}
+            made = self._made()
+            touched = (before - made) & {x[1].rsplit(".", 1)[0] if ending not in KNOWN_ENDINGS else x[1] for x in wrote}
+            self.say("bulk-write", "impact", grade(distinct(wrote), (6, .15), (9, .45), (15, .75), (30, .92)) * (1 if touched else .5), f"{distinct(wrote)} files written within half an hour", "T1486", events=ids(wrote), value=level)
             if ending and ending not in KNOWN_ENDINGS and not SCRIPTS.search(path):
                 odd = [x for x in wrote if x[1].lower().endswith("." + ending)]
                 self.say("odd-ending", "impact", grade(distinct(odd), (1, .15), (2, .5), (4, .88)), f"{distinct(odd)} files now end in .{ending}", "T1486", events=ids(odd), mark=ending, value=level)
@@ -380,16 +395,24 @@ class Sensors:
                 self.say("ransom-note", "impact", .6, f"A file that reads like a ransom note: '{path}'", "T1486", value=.6)
             if SCRIPTS.search(path):
                 self.say("program-on-share", "lateral-movement", .5, f"A program was put on a share: '{path}'", "T1080", mark=path)
-            before = self.memory.recent("read", self.key, self.t, 1800)
-            touched = {x[1] for x in before} & {x[1].rsplit(".", 1)[0] if ending not in KNOWN_ENDINGS else x[1] for x in wrote}
             self.say("read-then-replaced", "impact", grade(len(touched), (3, .4), (5, .75), (10, .93)), f"{len(touched)} files were read and then replaced", "T1486", events=ids(wrote), value=level)
         elif verb == "delete":
             gone = self.recall("delete", path, 1800)
-            own = {x[1] for x in self.memory.recent("write", self.key, self.t, DAY)}
-            foreign = [x for x in gone if x[1] not in own]
-            self.say("bulk-delete", "impact", max(grade(distinct(foreign), (1, .08), (3, .4), (5, .7), (10, .93)), grade(distinct(gone), (5, .25), (12, .7))), f"{distinct(gone)} files deleted, {distinct(foreign)} of them not their own", "T1485", events=ids(gone), value=max(level, .4))
+            made = self._made()
+            foreign = [x for x in gone if x[1] not in made]
+            self.say("bulk-delete", "impact", max(grade(distinct(foreign), (1, .08), (3, .4), (5, .7), (10, .93)), grade(distinct(gone), (5, .1), (12, .3), (30, .6))), f"{distinct(gone)} files deleted, {distinct(foreign)} of them not their own", "T1485", events=ids(gone), value=max(level, .4))
         if ftp and e.get("user") in ("anonymous", "ftp"):
             self.say(f"anonymous-{verb}", "exfiltration" if verb == "write" else "collection", .45 if verb == "write" else .22, f"An anonymous visitor {'left' if verb == 'write' else 'took'} '{path}'", "T1048", mark=path)
+
+    def _made(self) -> set[str]:
+        """Files this actor made: written before they were ever read. Overwriting somebody's file does not make it theirs."""
+        read, made = {}, set()
+        for when, path, number in self.memory.recent("read", self.key, self.t, DAY):
+            read.setdefault(path, (when, number))
+        for when, path, number in self.memory.recent("write", self.key, self.t, DAY):
+            if path not in read or (when, number) < read[path]:
+                made.add(path)
+        return made
 
     def printed(self, e, d) -> None:
         jobs = self.recall("print", d.get("job"), HOUR)
@@ -546,10 +569,14 @@ class Sensors:
                 self.say("forged-sender", "initial-access", .8, f"Mail from outside claims to come from {sender}", "T1566", value=.5)
             elif _alike(domain, self.know.domain):
                 self.say("lookalike-sender", "initial-access", .72, f"Mail from a domain that imitates ours: {domain}", "T1566", value=.4)
+        if e.get("src_host") == e["host"]:                       # the mail server passing on what somebody sent: `mail.sent` says who
+            return
         for name in to:
             self.recall("mailed", name, HOUR)
         reached = self.memory.recent("mailed", self.key, self.t, HOUR)
-        self.say("mass-mail", "initial-access", grade(distinct(reached), (8, .3), (12, .62), (25, .88)), f"{distinct(reached)} people mailed within an hour", "T1566", events=ids(reached))
+        # A colleague's announcement: sent while logged in at a desk, to colleagues only.
+        inside = e.get("src_zone") == "workstations" and all(str(x[1]).lower().endswith("@" + self.know.domain) for x in reached)
+        self.say("mass-mail", "initial-access", grade(distinct(reached), (8, .3), (12, .62), (25, .88)) * (.4 if inside else 1), f"{distinct(reached)} people mailed within an hour", "T1566", events=ids(reached))
         outside = [n for n in to if "@" in n and not n.lower().endswith(self.know.domain)]
         if kind == "mail.sent" and outside:
             took = self.memory.recent("sensitive", self.key, self.t, HOUR)
@@ -567,9 +594,13 @@ class Sensors:
         self.say("payment-released", "impact", .03, f"{e.get('user')} released payment {d.get('payment')}", "T1657", mark=str(d.get("payment")), value=.5)
 
     def record_changed(self, e, d) -> None:
-        changed = self.recall("changed", (d.get("module"), d.get("record")), 1800, f"user:{e.get('user')}")
+        changed = self.recall("changed", (d.get("module"), d.get("record"), d.get("value")), 1800, f"user:{e.get('user')}")
         same = max((sum(1 for x in changed if x[1][0] == m) for m in {x[1][0] for x in changed}), default=0)
-        self.say("mass-change", "impact", grade(same, (6, .12), (9, .45), (14, .72), (25, .9)), f"{e.get('user')} changed {same} {d.get('module')} records within half an hour", "T1565.001", events=ids(changed), value=.6)
+        # A count gives a different number each time, and orders are marked shipped every day; tampering sets many records to
+        # something unusual. Invoices are money, so there a usual value is no excuse.
+        varied = len({x[1][2] for x in changed}) > .5 * len(changed)
+        usual = d.get("module") != "invoices" and self.base.seen(f"value:{d.get('module')}", str(d.get("value"))) >= 20
+        self.say("mass-change", "impact", grade(same, (6, .12), (9, .45), (14, .72), (25, .9)) * (.4 if varied or usual else 1), f"{e.get('user')} changed {same} {d.get('module')} records within half an hour", "T1565.001", events=ids(changed), value=.6)
 
     def record_viewed(self, e, d) -> None:
         user, subject = e.get("user"), d.get("subject")

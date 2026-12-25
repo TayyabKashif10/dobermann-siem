@@ -49,6 +49,7 @@ svg{display:block;width:100%;height:auto}svg text{fill:var(--soft);font:12px "Se
 .chosen .side{position:sticky;top:72px;max-height:calc(100vh - 92px);overflow-y:auto}
 #detail{padding:20px 24px}#detail>.top{margin-bottom:8px}#detail>.top .button{margin-left:auto}#detail>h2{margin-bottom:6px}.back{display:none}
 .state{border:1px solid var(--line);border-radius:10px;padding:0 9px;font-size:12px;line-height:20px}.summary{max-width:75ch;font-size:15px}.notice{border:1px solid var(--accent);border-radius:6px;padding:8px 12px}
+.cut{display:flex;gap:10px 24px;align-items:center;justify-content:space-between;flex-wrap:wrap;border:1px solid #2f7d5b;background:#12302a;border-radius:6px;padding:12px 16px;margin-top:14px}.cut ul{margin-top:4px}.cut-tag{border:1px solid #2f7d5b;color:#7fd6ac;border-radius:4px;padding:0 7px;margin-left:10px;font-size:12px}
 .decide{margin-top:14px}.actions{display:flex;gap:8px;flex-wrap:wrap}.actions input{flex:1 1 220px;min-width:0}.decide p{margin:8px 0 0}
 .part{margin-top:28px}.pair{display:grid;grid-template-columns:1fr 1fr;gap:0 32px}
 .hit-yes{font-weight:600}td .hit-yes,td .soft{white-space:nowrap}

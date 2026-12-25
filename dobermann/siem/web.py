@@ -65,6 +65,7 @@ class Page:
         app.router.add_get("/api/activity", self.activity)
         app.router.add_get("/api/incidents/{id:\\d+}", self.incident)
         app.router.add_post("/api/incidents/{id:\\d+}", self.change)
+        app.router.add_post("/api/incidents/{id:\\d+}/restore", self.restore)
         self.runner = web.AppRunner(app, access_log=None, handle_signals=False)
         await self.runner.setup()
         await web.TCPSite(self.runner, "127.0.0.1", self.port).start()
@@ -99,8 +100,12 @@ class Page:
         counts = dict(self.incidents.db.execute("SELECT priority, count(*) FROM incidents WHERE status IN ('open', 'investigating') AND merged_into IS NULL GROUP BY priority").fetchall())
         newest = store.db.execute("SELECT id, collected_at FROM events ORDER BY id DESC LIMIT 1").fetchone() if store else None
         done, stored = int(self.incidents.meta("cursor") or 0), newest["id"] if newest else 0
+        cut = {}
+        for r in self.incidents.responses():
+            if r["state"] == "cut":
+                cut.setdefault(r["incident"], []).append(r["target"].partition(":")[2])
         return web.json_response({
-            "incidents": [{k: i[k] for k in BRIEF} | {"signals": len(i["story"]), "events": len(i["events"])} for i in found],
+            "incidents": [{k: i[k] for k in BRIEF} | {"cut_off": cut.get(i["id"], []), "signals": len(i["story"]), "events": len(i["events"])} for i in found],
             "counts": {str(p): counts.get(p, 0) for p in PRIORITIES}, "active": sum(counts.values()),
             "events": {"stored": stored, "waiting": max(stored - done, 0), "last": newest["collected_at"] if newest else None},
             "last_run": self.incidents.meta("last_run"), "now": clock(time.time()),
@@ -131,7 +136,13 @@ class Page:
         wanted = list(dict.fromkeys([e for step in found["story"] for e in step["events"]] + found["events"][-400:]))[:1500]
         rows = self.store.db.execute(f"SELECT id, timestamp, host, source, event_type, outcome, user, src_ip, src_host, raw FROM events WHERE id IN ({','.join('?' * len(wanted))}) ORDER BY timestamp, id", wanted) if self.store else []
         return web.json_response({**found, "evidence": [dict(r) for r in rows], "affected": self.views.affected(found, self.know), "why": self.views.severity(found, self.know),
-                                  "history": self.incidents.history(found["id"]), "now": clock(time.time())})
+                                  "history": self.incidents.history(found["id"]), "responses": self.incidents.responses(found["id"]), "now": clock(time.time())})
+
+    async def restore(self, request):
+        if request.content_type != "application/json":
+            raise web.HTTPUnsupportedMediaType()
+        self.incidents.restore(int(request.match_info["id"]))
+        return web.json_response({"ok": True})
 
     async def change(self, request):
         if request.content_type != "application/json":

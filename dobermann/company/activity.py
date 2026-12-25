@@ -37,7 +37,10 @@ class Activity:
             await asyncio.sleep(max(0.02, self.rng.expovariate(self.company.settings.activity_rate)))
             if len(running) >= 10:                     # a cap, so the lab stays light
                 _, running = await asyncio.wait(running, return_when=asyncio.FIRST_COMPLETED)
-            task = asyncio.create_task(self._one(self.rng.choice(self.staff)))
+            user = self.rng.choice(self.staff)
+            if not user.active() or self.company.hosts[user.workstation].ip in self.company.fabric.blocked:
+                continue                               # cut off: they are on the phone to the helpdesk
+            task = asyncio.create_task(self._one(user))
             running.add(task)
             task.add_done_callback(running.discard)
 
