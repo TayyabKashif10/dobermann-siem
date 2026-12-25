@@ -1,0 +1,86 @@
+# Inventory of Brackenfield Logistics: zones, hosts, services and firewall rules.
+company:
+  name: Brackenfield Logistics
+  domain: brackenfield.local
+  tagline: Freight, warehousing and last-mile across the north
+  seed: 20260412
+
+zones:                       # third octet onwards; the first two come from settings
+  internet:     {net: 0.0/16,  label: Internet}
+  dmz:          {net: 10.0/24, label: DMZ}
+  servers:      {net: 20.0/24, label: Servers}
+  management:   {net: 30.0/24, label: Management}
+  workstations: {net: 40.0/24, label: Workstations}
+  vpn:          {net: 90.0/24, label: VPN pool}
+
+hosts:
+  web01:    {zone: dmz, ip: "10.10", os: linux, role: Public website and customer portal,
+             services: {ssh: 22, www: [80, 443]}}
+  api01:    {zone: dmz, ip: "10.20", os: linux, role: Customer REST API,
+             services: {ssh: 22, api: [443]}}
+  vpn01:    {zone: dmz, ip: "10.30", os: linux, role: VPN gateway,
+             services: {ssh: 22, vpnportal: [443], socks: 1080}}
+  mail01:   {zone: dmz, ip: "10.40", os: linux, role: Mail server and webmail,
+             services: {ssh: 22, smtp: 25, webmail: [80, 443]}}
+  dc01:     {zone: servers, ip: "20.10", os: linux, role: Directory and DNS,
+             services: {ssh: 22, ldap: 389, dns: 53}}
+  db01:     {zone: servers, ip: "20.20", os: linux, role: Databases,
+             services: {ssh: 22, postgres: 5432}}
+  files01:  {zone: servers, ip: "20.30", os: linux, role: File shares,
+             services: {ssh: 22, ftp: 21, smb: 4450}}
+  intra01:  {zone: servers, ip: "20.40", os: linux, role: Staff intranet,
+             services: {ssh: 22, intranet: [80, 443]}}
+  erp01:    {zone: servers, ip: "20.50", os: linux, role: ERP,
+             services: {ssh: 22, erp: [80, 443]}}
+  cache01:  {zone: servers, ip: "20.60", os: linux, role: Session cache,
+             services: {ssh: 22, redis: 6379}}
+  backup01: {zone: servers, ip: "20.70", os: linux, role: Backups,
+             services: {ssh: 22}}
+  rdgw01:   {zone: servers, ip: "20.80", os: windows, role: Remote desktop gateway,
+             services: {rdp: 3389, rdweb: [443]}}
+  jump01:   {zone: management, ip: "30.10", os: linux, role: Jump host,
+             services: {ssh: 22}}
+  fw01:     {zone: management, ip: "30.1", os: device, role: Firewall,
+             services: {telnet: 23, fwadmin: [443]}}
+  sw01:     {zone: management, ip: "30.2", os: device, role: Core switch,
+             services: {telnet: 23}}
+  prn01:    {zone: workstations, ip: "40.250", os: device, role: Office printer,
+             services: {printer: 9100, printerweb: [80]}}
+
+workstations: {zone: workstations, first_ip: 10, os: windows, services: {rdp: 3389}}
+
+# First match wins; anything not listed is dropped.
+firewall:
+  - {src: any, dst: web01, ports: [80, 443], note: public website}
+  - {src: any, dst: api01, ports: [443], note: public API}
+  - {src: any, dst: vpn01, ports: [443, 1080], note: remote access}
+  - {src: any, dst: mail01, ports: [25, 80, 443], note: mail and webmail}
+  - {src: dmz, dst: dc01, ports: [53, 389], note: name and account lookups}
+  - {src: web01, dst: db01, ports: [5432], note: portal data}
+  - {src: api01, dst: db01, ports: [5432], note: API data}
+  - {src: web01, dst: cache01, ports: [6379], note: portal sessions}
+  - {src: api01, dst: cache01, ports: [6379], note: API tokens}
+  - {src: servers, dst: dc01, ports: [53, 389], note: name and account lookups}
+  - {src: servers, dst: db01, ports: [5432], note: application data}
+  - {src: servers, dst: cache01, ports: [6379], note: application cache}
+  - {src: servers, dst: sw01, ports: [23], note: legacy switch monitoring}
+  - {src: rdgw01, dst: workstations, ports: [3389], note: remote desktop gateway}
+  - {src: jump01, dst: servers, ports: any, note: administration}
+  - {src: jump01, dst: dmz, ports: [22], note: administration}
+  - {src: jump01, dst: management, ports: any, note: network administration}
+  - {src: jump01, dst: workstations, ports: [3389], note: administration}
+  - {src: workstations, dst: servers, ports: [21, 53, 80, 389, 443, 4450, 5432], note: staff services}
+  - {src: workstations, dst: jump01, ports: [22], note: administrators only (RBAC)}
+  - {src: workstations, dst: prn01, ports: [80, 9100], note: printing}
+  - {src: workstations, dst: servers, ports: [30000, 30001, 30002, 30003, 30004, 30005, 30006, 30007, 30008, 30009], note: FTP passive data}
+  - {src: vpn, dst: servers, ports: [21, 53, 80, 389, 443, 4450, 5432], note: remote staff services}
+  - {src: vpn, dst: servers, ports: [30000, 30001, 30002, 30003, 30004, 30005, 30006, 30007, 30008, 30009], note: FTP passive data}
+  - {src: vpn, dst: jump01, ports: [22], note: remote administration (RBAC)}
+
+mail_aliases:
+  support: support
+  sales: sales
+  careers: hr
+  accounts: finance
+  helpdesk: it
+  postmaster: it

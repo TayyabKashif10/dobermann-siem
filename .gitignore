@@ -1,0 +1,6 @@
+.venv/
+var/
+__pycache__/
+.pytest_cache/
+var-test/
+siem-data/

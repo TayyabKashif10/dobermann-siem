@@ -1,0 +1,47 @@
+{% extends "base.html" %}
+{% block title %}{{ company.name }}: {{ {'home':'freight and warehousing','track':'track a shipment','services':'services','contact':'contact','login':'customer login','portal':'your shipments'}[view] }}{% endblock %}
+{% block style %}
+.lead{font-size:18px;max-width:60ch}
+.hero{padding:26px 0 10px}.hero h1{font-size:clamp(30px,5vw,46px);max-width:18ch;margin-bottom:14px}
+.track{background:var(--brand);color:#fff;padding:22px;border-radius:6px;margin:24px 0}
+.track button{background:var(--mark);color:#17262b}
+.three{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:26px}.three h2{margin-top:8px}
+{% endblock %}
+{% block header %}
+<header class="bar"><div class="in"><b>{{ company.name }}</b>
+<nav aria-label="Main">{% for href, label in [('/','Home'),('/services','Services'),('/track','Track'),('/contact','Contact'),('/portal','Customer portal')] %}<a href="{{ href }}"{% if path == href %} aria-current="page"{% endif %}>{{ label }}</a>{% endfor %}</nav></div></header>
+{% endblock %}
+{% macro tracker(value='') %}
+<form class="track" action="/track"><label for="ref">Shipment reference</label><div class="row"><input id="ref" name="ref" value="{{ value }}" placeholder="BF-100037" required><button>Track</button></div></form>
+{% endmacro %}
+{% block main %}
+{% if view == 'home' %}
+<div class="hero"><h1>Pallets across the north, every night.</h1><p class="lead">{{ company.inventory.company.tagline }}. Twelve depots, thirty vehicles and one team that answers the phone.</p></div>
+{{ tracker() }}
+<div class="three"><section><h2>Overnight pallets</h2><p>Collected by 17:30 and delivered before noon in {{ ['Leeds','Hull','York','Carlisle']|join(', ') }} and eight more cities.</p></section>
+<section><h2>Warehousing</h2><p>Racked, bulk and cold storage in Hull with live stock counts for every customer.</p></section>
+<section><h2>Connected</h2><p>Book and follow shipments in the <a href="/portal">customer portal</a> or through our API.</p></section></div>
+{% elif view == 'services' %}
+<h1>Services</h1><div class="scroll"><table><tr><th>Service</th><th>Transit time</th><th>Best for</th></tr>
+<tr><td>Overnight</td><td>Next working day</td><td>Retail and parts</td></tr><tr><td>Standard</td><td>2 to 3 working days</td><td>Regular replenishment</td></tr><tr><td>Cold chain</td><td>Next working day, 2 to 8 °C</td><td>Food and pharma</td></tr></table></div>
+{% elif view == 'track' %}
+<h1>Track a shipment</h1>{{ tracker(reference) }}
+{% if error %}<p class="note error" role="alert">{{ error }}</p>
+{% elif found %}<div class="scroll"><table><tr><th>Reference</th><th>From</th><th>To</th><th>Status</th><th>Expected</th></tr>{% for row in found %}<tr>{% for cell in row %}<td>{{ cell }}</td>{% endfor %}</tr>{% endfor %}</table></div>
+{% elif reference %}<p>No shipment has the reference {{ reference }}. Check it against your booking e-mail.</p>{% endif %}
+{% elif view == 'contact' %}
+<h1>Contact us</h1>
+{% if sent %}<p class="note" role="status">Thank you. Our support team has your message.</p>{% else %}
+{% if error %}<p class="note error" role="alert">{{ error }}</p>{% endif %}
+<form method="post" class="card"><p><label for="name">Name</label><input id="name" name="name" required></p><p><label for="email">E-mail</label><input id="email" name="email" type="email" required></p>
+<p><label for="message">Message</label><textarea id="message" name="message" required></textarea></p><button>Send message</button></form>{% endif %}
+{% elif view == 'login' %}
+<div class="card" style="max-width:420px"><h1>Customer portal</h1>{% if error %}<p class="note error" role="alert">{{ error }}</p>{% endif %}
+<form method="post" action="/portal/login"><p><label for="email">E-mail</label><input id="email" name="email" type="email" required autocomplete="username"></p>
+<p><label for="password">Password</label><input id="password" name="password" type="password" required autocomplete="current-password"></p><button>Log in</button></form></div>
+{% elif view == 'portal' %}
+<h1>{{ customer.name }}</h1><p>Logged in as {{ email }}. Account manager: {{ customer.account_manager }}. <a href="/portal/logout">Log out</a></p>
+<div class="scroll"><table><tr><th>Reference</th><th>From</th><th>To</th><th>Weight</th><th>Status</th><th>Expected</th></tr>
+{% for s in shipments %}<tr><td>{{ s.ref }}</td><td>{{ s.origin }}</td><td>{{ s.destination }}</td><td>{{ s.weight_kg }} kg</td><td>{{ s.status }}</td><td>{{ s.eta }}</td></tr>{% endfor %}</table></div>
+{% endif %}
+{% endblock %}
