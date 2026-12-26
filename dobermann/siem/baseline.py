@@ -17,15 +17,19 @@ MOST = 12.0
 
 class Baseline:
     def __init__(self) -> None:
+        """Initialize per-group counters and numeric running statistics."""
         self.counts: dict[str, dict[str, float]] = defaultdict(lambda: defaultdict(float))
         self.totals: dict[str, float] = defaultdict(float)
         self.numbers: dict[str, list[float]] = {}               # count, mean and spread of log values
 
     def learn(self, group: str, value: str, times: float = 1) -> None:
+        """Record a weighted observation of a value in its group."""
         self.counts[group][value] += times
         self.totals[group] += times
 
     def measure(self, name: str, value: float) -> None:
+        """Update the count, mean, and variance accumulator for a log-scaled observation."""
+        # Update the mean and variance online so individual samples need no storage.
         n, mean, spread = self.numbers.get(name, [0, 0.0, 0.0])
         x = math.log1p(max(value, 0))
         n += 1
@@ -34,14 +38,17 @@ class Baseline:
         self.numbers[name] = [n, mean, spread + change * (x - mean)]
 
     def bits(self, group: str, value: str) -> float:
+        """Estimate how surprising a value is given its group's observed frequency."""
         total = self.totals.get(group, 0)
         if not total:
             return 0.0
+        # Smooth the observed frequency, then reduce confidence for small samples.
         held = self.counts[group]
         share = (held.get(value, 0) + 0.3) / (total + 0.3 * (len(held) + 1))
         return min(-math.log2(share), MOST) * total / (total + 25)
 
     def seen(self, group: str, value: str) -> float:
+        """Return the stored frequency, defaulting to zero for unseen values."""
         return self.counts[group].get(value, 0) if group in self.counts else 0
 
     def novelty(self, group: str, value: str) -> float:
@@ -55,11 +62,14 @@ class Baseline:
 
     # -- keeping it ------------------------------------------------------------------
     def dump(self) -> dict:
+        """Serialize counters and numeric summaries for persistence."""
         return {"counts": {g: {v: round(c, 2) for v, c in held.items()} for g, held in self.counts.items()}, "numbers": self.numbers}
 
     @classmethod
     def load(cls, data: dict) -> "Baseline":
+        """Rebuild a baseline and its group totals from persisted data."""
         self = cls()
+        # Reconstruct totals from the stored frequencies instead of persisting both.
         for group, held in data["counts"].items():
             for value, times in held.items():
                 self.learn(group, value, times)
@@ -67,6 +77,7 @@ class Baseline:
         return self
 
     def copy(self) -> "Baseline":
+        """Return an independent baseline through the persisted representation."""
         return Baseline.load(json.loads(json.dumps(self.dump())))
 
 

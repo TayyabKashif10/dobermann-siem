@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import sqlite3
 from collections import Counter
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -35,6 +36,7 @@ LISTS = ("tactics", "hosts", "users", "sources", "story", "reasons", "advice", "
 
 
 def clock(t: float) -> str:
+    """Format epoch seconds as an ISO UTC timestamp with millisecond precision."""
     moment = datetime.fromtimestamp(t, timezone.utc)
     return moment.strftime("%Y-%m-%dT%H:%M:%S.") + f"{moment.microsecond // 1000:03d}Z"
 
@@ -83,6 +85,7 @@ def priority(case: Case, know: Knowledge) -> int:
 
 
 def advice(case: Case, know: Knowledge) -> list[str]:
+    """Choose response advice from the case's strongest findings and affected resources."""
     signals = [h.signal for h in case.held.values() if h.signal.weight >= .25]
     kinds, tips = {s.kind for s in signals}, []
     people = sorted({k[5:] for k in case.keys if k.startswith("user:")})
@@ -133,15 +136,19 @@ def culprits(case: Case, know: Knowledge) -> list[str]:
 
 
 def describe(case: Case, know: Knowledge, detector) -> dict:
+    """Build the persisted incident summary, ordered story, and evidence IDs."""
     held = sorted(case.held.values(), key=lambda h: (h.first, -h.signal.weight))
     shown = [h for h in held if h.signal.weight >= .1] or held
     strongest = max(held, key=lambda h: h.signal.weight).signal
     reasons = []
-    for h in sorted(held, key=lambda h: -h.signal.weight)[:6]:      # what would the risk be without this?
+    # Estimate a finding's contribution by scoring the case without it.
+    for h in sorted(held, key=lambda h: -h.signal.weight)[:6]:
         key = (h.signal.kind, h.signal.mark)
         del case.held[key]
-        without = detector.score(case) if case.held else 0.0
-        case.held[key] = h
+        try:
+            without = detector.score(case) if case.held else 0.0
+        finally:
+            case.held[key] = h
         reasons.append({"title": h.signal.title, "adds": round(max(case.score - without, 0), 3), "weight": round(h.signal.weight, 2)})
     kind = category(case)
     return {"priority": priority(case, know), "risk": round(case.score, 4), "category": kind, "title": f"{kind}: {strongest.title}"[:220], "who": case.name,
@@ -156,6 +163,7 @@ def describe(case: Case, know: Knowledge, detector) -> dict:
 
 class Incidents:
     def __init__(self, path: Path, read_only: bool = False) -> None:
+        """Open the incident database and initialize its schema for writers."""
         self.path = Path(path)
         if read_only:
             self.db = sqlite3.connect(f"{self.path.resolve().as_uri()}?mode=ro", uri=True, isolation_level=None, timeout=30, check_same_thread=False)
@@ -168,9 +176,23 @@ class Incidents:
         self.db.row_factory = sqlite3.Row
 
     def close(self) -> None:
+        """Close this incident database connection."""
         self.db.close()
 
+    @contextmanager
+    def transaction(self):
+        """Commit related incident writes together or roll them back on failure."""
+        self.db.execute("BEGIN IMMEDIATE")
+        try:
+            yield
+            self.db.execute("COMMIT")
+        except BaseException:
+            if self.db.in_transaction:
+                self.db.execute("ROLLBACK")
+            raise
+
     def meta(self, key: str, value: str | None = None) -> str | None:
+        """Read a metadata entry, or replace it when a value is supplied."""
         if value is not None:
             self.db.execute("INSERT OR REPLACE INTO meta VALUES(?, ?)", (key, value))
             return value
@@ -178,6 +200,7 @@ class Incidents:
         return row["value"] if row else None
 
     def save(self, number: int | None, facts: dict, now: str) -> int:
+        """Insert a new incident or update an existing one and return its ID."""
         values = {k: json.dumps(v) if k in LISTS else v for k, v in facts.items()}
         if number is None:
             values.update(opened_at=now, updated_at=now)
@@ -188,6 +211,7 @@ class Incidents:
         return number
 
     def alert(self, incident: int, facts: dict, what: str, title: str, events: list[int], when: float, now: str) -> None:
+        """Record an incident alert with the most recent evidence IDs."""
         self.db.execute("INSERT INTO alerts(incident, raised_at, event_time, priority, risk, what, title, events) VALUES(?, ?, ?, ?, ?, ?, ?, ?)",
                         (incident, now, clock(when), facts["priority"], facts["risk"], what, title, json.dumps(events[-60:])))
 
@@ -197,6 +221,7 @@ class Incidents:
                             [(event, weight, title) for event, (weight, title) in seen.items()])
 
     def merge(self, gone: int, into: int, now: str) -> None:
+        """Resolve a duplicate incident and move its alerts and responses."""
         self.db.execute("UPDATE incidents SET merged_into = ?, status = 'resolved', updated_at = ?, note = note || ? WHERE id = ?", (into, now, f"Merged into incident {into}. ", gone))
         self.db.execute("UPDATE alerts SET incident = ? WHERE incident = ?", (into, gone))
         self.db.execute("UPDATE responses SET incident = ? WHERE incident = ?", (into, gone))
@@ -228,10 +253,16 @@ class Incidents:
         """The company did as it was told, and `held` is who is cut off there now."""
         now = clock(datetime.now(timezone.utc).timestamp())
         for order in orders:
-            was = {"cut": "wanted", "report": "noted", "restore": "restoring"}[order["do"]]
+            action = order["do"]
+            was = {"cut": "wanted", "report": "noted", "restore": "restoring"}[action]
             for row, key in zip(order["rows"], order["keys"]):
-                state = "reported" if order["do"] == "report" else "restored" if order["do"] == "restore" else "cut" if key in held else "refused"
+                if action == "cut":
+                    state = "cut" if key in held else "refused"
+                else:
+                    state = "reported" if action == "report" else "restored"
+                # A newer order may have changed the row while this one was sent.
                 self.db.execute("UPDATE responses SET state = ?, done_at = ? WHERE id = ? AND state = ?", (state, now, row, was))
+        # Reconcile previously confirmed restrictions against the company's reply.
         for r in self.db.execute("SELECT id, target FROM responses WHERE state = 'cut'").fetchall():
             if r["target"] not in held:                          # let back in on the company's side
                 self.db.execute("UPDATE responses SET state = 'restored', done_at = ? WHERE id = ? AND state = 'cut'", (now, r["id"]))
@@ -241,8 +272,8 @@ class Incidents:
     def clear(self, cursor: int) -> None:
         """Forget every incident and let everybody back in. Orders to do so stay until the company has confirmed them.
         Numbers go on counting, so an old number never means a new incident."""
-        self.db.execute("BEGIN IMMEDIATE")
-        try:
+        with self.transaction():
+            # Keep restoration orders even after their incidents are deleted.
             self.db.execute("UPDATE responses SET state = 'restoring' WHERE state IN ('wanted', 'cut')")
             self.db.execute("DELETE FROM responses WHERE state != 'restoring'")
             for table in ("incidents", "alerts", "changes", "noted"):
@@ -250,21 +281,19 @@ class Incidents:
             self.meta("cursor", str(cursor))
             self.meta("learned", "[]")
             self.meta("clear", "")
-            self.db.execute("COMMIT")
-        except BaseException:
-            self.db.execute("ROLLBACK")
-            raise
 
     def responses(self, incident: int | None = None) -> list[dict]:
+        """Return response rows in creation order, optionally for one incident."""
         where, values = ("WHERE incident = ?", (incident,)) if incident else ("", ())
         return [dict(r) for r in self.db.execute(f"SELECT * FROM responses {where} ORDER BY id", values)]
 
     def set_status(self, number: int, status: str, note: str = "") -> bool:
+        """Save an analyst decision and return whether the incident exists."""
         if status not in STATUSES:
             raise ValueError(f"status must be one of {', '.join(STATUSES)}")
         now = clock(datetime.now(timezone.utc).timestamp())
-        self.db.execute("BEGIN IMMEDIATE")                      # the decision and its place in the history belong together
-        try:
+        with self.transaction():
+            # Write analyst history only when either the decision or note changes.
             old = self.db.execute("SELECT status, note FROM incidents WHERE id = ?", (number,)).fetchone()
             fresh = note if old and note != old["note"] else ""
             if old and (fresh or status != old["status"]):
@@ -272,18 +301,16 @@ class Incidents:
                 self.db.execute("INSERT INTO changes(incident, at, status, note) VALUES(?, ?, ?, ?)", (number, now, status, fresh))
                 if status == "false-positive" and old["status"] != status:
                     self.restore(number, shared=False)
-            self.db.execute("COMMIT")
-        except BaseException:
-            self.db.execute("ROLLBACK")
-            raise
         return old is not None
 
     # -- reading ----------------------------------------------------------------------------
     @staticmethod
     def _open(row: sqlite3.Row) -> dict:
+        """Decode the list fields present in an incident row."""
         return {**dict(row), **{k: json.loads(row[k]) for k in LISTS if k in row.keys()}}
 
     def get(self, number: int) -> dict | None:
+        """Find an incident by ID and decode its saved fields."""
         row = self.db.execute("SELECT * FROM incidents WHERE id = ?", (number,)).fetchone()
         return self._open(row) if row else None
 
@@ -314,4 +341,5 @@ class Incidents:
         return sorted(found, key=lambda x: x["at"])
 
     def alerts(self, since_id: int = 0, limit: int = 100) -> list[dict]:
+        """Return the newest alerts after an exclusive ID checkpoint."""
         return [{**dict(r), "events": json.loads(r["events"])} for r in self.db.execute("SELECT * FROM alerts WHERE id > ? ORDER BY id DESC LIMIT ?", (since_id, limit))]

@@ -2,11 +2,13 @@
 import {NAMES, STATES, ask, clean, count, finding, local, make, plain, table, zoneName} from "./tools.js";
 import {affected, history, summary} from "./incidents.js";
 
+/** Fetch an incident and build a printable report. */
 export async function start(view, id) {
   view.className = "paper";
   const i = await ask(`/api/incidents/${id}`).catch(problem => problem.status === 404 ? null : Promise.reject(problem));
   if (!i) return view.replaceChildren(make("p", {}, `There is no incident ${id}.`));
   const raw = make("section", {hidden: true}, make("h2", {}, "Original log lines"), table(["Time", "Machine", "Line"], i.evidence.map(e => make("tr", {}, make("td", {class: "t"}, local(e.timestamp)), make("td", {}, e.host), make("td", {class: "w mono"}, e.raw))), "Original log lines"));
+  /** Wrap a report section with a heading. */
   const part = (title, ...inside) => make("section", {}, make("h2", {}, title), ...inside);
   view.replaceChildren(
     make("div", {class: "tools"}, make("a", {class: "button", href: `#/incidents/${id}`}, "← Back to the incident"),

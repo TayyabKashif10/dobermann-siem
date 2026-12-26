@@ -6,7 +6,7 @@ import json
 import time
 from collections import Counter
 
-from ..collector.store import Store
+from ..collector.store import Store, event_from_row
 from .cases import STAGE
 from .incidents import Incidents, clock
 from .knowledge import Knowledge
@@ -19,11 +19,17 @@ NOTABLE = .25
 
 
 def importance(value: float) -> str:
-    return "critical" if value >= .9 else "high" if value >= .65 else "medium" if value >= .4 else "low"
+    """Translate a host's criticality score into its dashboard label."""
+    if value >= .9:
+        return "critical"
+    if value >= .65:
+        return "high"
+    return "medium" if value >= .4 else "low"
 
 
 class Views:
     def __init__(self, incidents: Incidents) -> None:
+        """Prepare caches for incident links and activity charts."""
         self.incidents = incidents
         self._links: tuple = (None, {}, {})
         self._charts: dict[str, tuple[float, dict]] = {}
@@ -34,9 +40,13 @@ class Views:
         stamp = tuple(self.incidents.db.execute("SELECT count(*), max(updated_at) FROM incidents").fetchone())
         if stamp != self._links[0]:
             found, kinds = {}, {}
+            # Apply less urgent links first so active, higher-priority incidents win.
             for i in sorted(self.incidents.list(limit=1000), key=lambda i: (i["status"] not in ACTIVE, i["priority"]), reverse=True):
                 found.update(dict.fromkeys(i["events"], (i["id"], i["priority"])))
-                kinds.update(dict.fromkeys(i["events"], "normal" if i["status"] == "false-positive" else "severe" if i["priority"] <= 2 else "suspicious"))
+                kind = "severe" if i["priority"] <= 2 else "suspicious"
+                if i["status"] == "false-positive":
+                    kind = "normal"
+                kinds.update(dict.fromkeys(i["events"], kind))
             self._links = (stamp, found, kinds)
         return self._links[1]
 
@@ -54,6 +64,7 @@ class Views:
             text: str = "", place: str = "", user: str = "", type: str = "", outcome: str = "", category: str = "") -> dict:
         """Newest first by order of arrival. `after` follows the log without gaps, `before` goes
         further back, and `shown` is the oldest line on screen, whose links may have changed."""
+        # A category filter can only see events the detector has processed.
         newest = (store.db.execute("SELECT max(id) FROM events").fetchone()[0] or 0) if store else 0
         analysed, marks = min(int(self.incidents.meta("cursor") or 0), newest), self.marks()
         if category:
@@ -65,7 +76,46 @@ class Views:
         floor = after if after is not None else max(top - REACH, 0)
         if category in CATEGORIES[:3] and after is None:
             floor = 0                                           # few, and looked up directly
+        rows = self._log_rows(
+            store, floor, top, limit, after is not None, marks,
+            text=text, place=place, user=user, type=type, outcome=outcome, category=category,
+        )
+
+        # For live polling, advance only as far as this page of results.
+        full = len(rows) == limit
+        if after is not None:
+            newest = rows[-1]["id"] if full else newest
+            rows.reverse()
+        lowest = rows[-1]["id"] if full and after is None else floor + 1
+        oldest = (store.db.execute("SELECT min(id) FROM events").fetchone()[0] or 0) if store else 0
+
+        # Refresh incident links for rows that may already be on screen.
+        since = min(shown or lowest, lowest)
+        counts = Counter(kind for e, (kind, _) in marks.items() if oldest <= e <= analysed)
+        counts["normal"] = max(analysed - oldest + 1, 0) - sum(counts.values()) if oldest else 0
+        return {
+            "events": rows,
+            "newest": newest,
+            "reset": reset,
+            "searched_to": lowest,
+            "more": 0 < oldest < lowest,
+            "links": {str(e): link for e, link in self.links().items() if since <= e <= newest},
+            "marks": {str(e): mark for e, mark in marks.items() if since <= e <= newest},
+            "analysed": analysed,
+            "counts": {c: counts[c] for c in CATEGORIES},
+        }
+
+    @staticmethod
+    def _log_rows(
+        store: Store | None, floor: int, top: int, limit: int, forward: bool,
+        marks: dict[int, tuple[str, str]], *, text: str, place: str, user: str,
+        type: str, outcome: str, category: str,
+    ) -> list[dict]:
+        """Fetch matching events inside the selected ID window."""
+        if store is None:
+            return []
         where, values = ["id > ?", "id <= ?"], [floor, top]
+        # Normal events are represented by the absence of a mark.
         if category:
             where.append(f"id {'NOT ' if category == 'normal' else ''}IN (SELECT value FROM json_each(?))")
             values.append(json.dumps([e for e, (kind, _) in marks.items() if floor < e <= top and category in (kind, "normal")]))
@@ -78,28 +128,21 @@ class Views:
             where.append("outcome IN ('failure', 'denied')")
         elif outcome == "worked":
             where.append("outcome IN ('success', 'allowed')")
-        order = "ASC" if after is not None else "DESC"
-        rows = [{**dict(r), "details": json.loads(r["details"])} for r in
-                store.db.execute(f"SELECT * FROM events WHERE {' AND '.join(where)} ORDER BY id {order} LIMIT ?", (*values, limit))] if store else []
-        full = len(rows) == limit
-        if after is not None:
-            newest = rows[-1]["id"] if full else newest
-            rows.reverse()
-        lowest = rows[-1]["id"] if full and after is None else floor + 1
-        oldest = (store.db.execute("SELECT min(id) FROM events").fetchone()[0] or 0) if store else 0
-        links, since = self.links(), min(shown or lowest, lowest)
-        counts = Counter(kind for e, (kind, _) in marks.items() if oldest <= e <= analysed)
-        counts["normal"] = max(analysed - oldest + 1, 0) - sum(counts.values()) if oldest else 0
-        return {"events": rows, "newest": newest, "reset": reset, "searched_to": lowest, "more": 0 < oldest < lowest,
-                "links": {str(e): link for e, link in links.items() if since <= e <= newest},
-                "marks": {str(e): mark for e, mark in marks.items() if since <= e <= newest}, "analysed": analysed, "counts": {c: counts[c] for c in CATEGORIES}}
+        order = "ASC" if forward else "DESC"
+        rows = store.db.execute(
+            f"SELECT * FROM events WHERE {' AND '.join(where)} ORDER BY id {order} LIMIT ?",
+            (*values, limit),
+        )
+        return [event_from_row(row) for row in rows]
 
     # -- activity over time ---------------------------------------------------------------------------
     def chart(self, store: Store | None, span: str) -> dict:
+        """Count all and refused events in the activity chart's time buckets."""
         length, width, keep = RANGES[span]
         kept = self._charts.get(span)
         if kept and time.monotonic() - kept[0] < keep:
             return kept[1]
+        # Keep bucket boundaries aligned with the chart's time labels.
         end = int(time.time()) // width * width + width
         start, every, refused = end - length, Counter(), Counter()
         if store:
@@ -114,12 +157,22 @@ class Views:
     # -- what is affected --------------------------------------------------------------------------------
     @staticmethod
     def host(name: str, know: Knowledge | None) -> dict:
+        """Build the dashboard description for a host, with inventory when available."""
         ip = know.inventory.ip_of.get(name) if know else None
-        return {"name": name, "ip": ip, "zone": know.inventory.zone(ip) if ip else None, "role": (know.owner.get(name) and f"Workstation of {know.owner[name]}" or know.role.get(name)) if ip else None,
-                "importance": importance(know.criticality(name)) if ip else None}
+        if not ip:
+            return {"name": name, "ip": ip, "zone": None, "role": None, "importance": None}
+        owner = know.owner.get(name)
+        return {
+            "name": name,
+            "ip": ip,
+            "zone": know.inventory.zone(ip),
+            "role": f"Workstation of {owner}" if owner else know.role.get(name),
+            "importance": importance(know.criticality(name)),
+        }
 
     def affected(self, incident: dict, know: Knowledge | None) -> dict:
         """Machines, accounts and places of origin, each with what happened there."""
+        # Group story entries by where the action happened.
         machines: dict[str, list[dict]] = {}
         for step in incident["story"]:
             if step["host"]:
@@ -128,6 +181,7 @@ class Views:
         for name, steps in machines.items():
             worst = max(steps, key=lambda s: (s["success"], s["weight"]))
             hosts.append({**self.host(name, know), "steps": len(steps), "succeeded": sum(s["success"] for s in steps), "first": min(s["time"] for s in steps), "last": max(s["until"] for s in steps), "what": worst["title"]})
+        # Put hosts with successful actions first, then sort by importance.
         rank = {"critical": 0, "high": 1, "medium": 2, "low": 3, None: 4}
         hosts.sort(key=lambda h: (not h["succeeded"], rank[h["importance"]], h["name"]))
         accounts = [{"name": u, "kind": know.kind(u) if know else None, "dept": know.dept(u) or None if know else None, "desk": know.desk.get(u) if know else None} for u in incident["users"]]
@@ -164,6 +218,7 @@ class Views:
     def exposed(self, active: list[dict], know: Knowledge | None) -> dict:
         """Machines and accounts across all open incidents, the most urgent first."""
         def ranked(pairs) -> list[dict]:
+            """Group names by incident and sort them by urgency and frequency."""
             seen: dict[str, dict] = {}
             for name, i in pairs:
                 row = seen.setdefault(name, {"name": name, "priority": 4, "incidents": []})

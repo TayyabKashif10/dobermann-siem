@@ -22,10 +22,12 @@ SKIP = ("network.", "session.", "vpn.connect", "vpn.closed", "collector.", "proc
 
 
 def moment(event: dict) -> float:
+    """Return a normalized event's timestamp in epoch seconds."""
     return datetime.fromisoformat(event["timestamp"]).timestamp()
 
 
 def in_order(events: list[dict]) -> list[tuple[float, dict]]:
+    """Order events by second, source precedence, timestamp, and arrival ID."""
     timed = [(moment(e), e) for e in events]
     timed.sort(key=lambda x: (int(x[0]), RANK.get(x[1]["source"], 5), x[0], x[1]["id"]))
     return timed
@@ -34,13 +36,19 @@ def in_order(events: list[dict]) -> list[tuple[float, dict]]:
 def step(event: dict) -> str | None:
     """An event as one word of a story, or None if it is only an echo of another."""
     kind = event["event_type"]
-    if kind.startswith(SKIP) or not event["is_primary"] or (event.get("user") or "").startswith("svc_") and event.get("src_host") in FRONTS:
+    if kind.startswith(SKIP) or not event["is_primary"]:
         return None
-    return f"{kind}/{event.get('dest_service') or event['source']}" + ("!" if event["outcome"] in ("failure", "denied") else "")
+    # A frontend's service account can log the same action as the request.
+    if (event.get("user") or "").startswith("svc_") and event.get("src_host") in FRONTS:
+        return None
+    service = event.get("dest_service") or event["source"]
+    failed = "!" if event["outcome"] in ("failure", "denied") else ""
+    return f"{kind}/{service}{failed}"
 
 
 class Detector:
     def __init__(self, know: Knowledge, baseline: Baseline, model: Model | None = None) -> None:
+        """Initialize the actor maps, sensors, case state, and sequence history."""
         settings = know.own["correlation"]
         self.know, self.baseline, self.model = know, baseline, model
         self.actors = Actors(know)
@@ -54,6 +62,7 @@ class Detector:
     def feed(self, events: list[dict], watch=None) -> list[Case]:
         """Work through new events; returns the cases they touched. `watch(case, signal)` sees every step."""
         touched: dict[int, Case] = {}
+        # Correlate findings as events arrive and retire cases absorbed into others.
         for t, event in in_order(events):
             for signal in self._one(t, event):
                 case = self.cases.add(signal)
@@ -64,11 +73,13 @@ class Detector:
                 touched[case.number] = case
                 if watch:
                     watch(case, signal)
+        # Score each surviving case once with all evidence from this batch.
         for case in touched.values():
             case.score = self.score(case)
         return list(touched.values())
 
     def _one(self, t: float, event: dict) -> list[Signal]:
+        """Update detector state for one event and return the sensor findings."""
         self.count += 1
         if self.count % 5000 == 0:
             self.sensors.memory.prune(t)
@@ -77,18 +88,25 @@ class Detector:
         actor = self.actors.of(event, t)
         self.actors.note(event, actor, t)
         if word := step(event):
-            key = actor.keys[0]
-            since, last = self.previous.get(key, (0, ""))
-            before = last if t - since < 1800 else "start"
-            self.previous[key] = (t, word)
-            self.previous.move_to_end(key)
-            if len(self.previous) > 5000:
-                self.previous.popitem(last=False)
-            self.odd.setdefault(key, []).append((t, self.baseline.bits(f"next:{before}", word)))
-            del self.odd[key][:-60]
+            self._record_step(actor.keys[0], t, word)
         return self.sensors.look(event, actor, t)
 
+    def _record_step(self, key: str, t: float, word: str) -> None:
+        """Remember the actor's latest action and how unusual its ordering is."""
+        since, last = self.previous.get(key, (0, ""))
+        before = last if t - since < 1800 else "start"
+        self.previous[key] = (t, word)
+        self.previous.move_to_end(key)
+        if len(self.previous) > 5000:
+            self.previous.popitem(last=False)
+
+        # Keep enough sequence context to attach to a later sensor finding.
+        recent = self.odd.setdefault(key, [])
+        recent.append((t, self.baseline.bits(f"next:{before}", word)))
+        del recent[:-60]
+
     def score(self, case: Case) -> float:
+        """Score a correlated case with the configured model, if available."""
         return self.model.risk(features(case, self.know, self.half_life)) if self.model else 0.0
 
 
@@ -97,10 +115,12 @@ def learn(know: Knowledge, baseline: Baseline, events: list[dict]) -> None:
     previous: dict[str, tuple[float, str]] = {}
     actors = Actors(know)
     for t, event in in_order(events):
+        # Learn common event shapes and numeric observations first.
         for group, value in habits(know, event):
             baseline.learn(group, value)
         if event["event_type"] == "app.payment_created":
             baseline.measure("payment", event["details"].get("amount") or 0)
+        # Update attribution before recording this actor's action sequence.
         actor = actors.of(event, t)
         actors.note(event, actor, t)
         if word := step(event):

@@ -29,9 +29,28 @@ DATA = PROJECT / "siem-data"
 
 
 def main(argv: list[str] | None = None) -> int:
+    """Parse collector options and dispatch to the selected command."""
     for stream in (sys.stdout, sys.stderr):
         if hasattr(stream, "reconfigure"):
             stream.reconfigure(errors="replace")
+    args = build_parser().parse_args(argv)
+    file = args.data / "events.db"
+    if args.command == "run":
+        return run_collector(args, file)
+    if not file.exists():
+        err.print(f"Nothing has been collected in {args.data} yet. Start with: python -m dobermann.collector run")
+        return 1
+
+    # Status and search can share the store with a running collector.
+    store = Store(file, read_only=True)
+    try:
+        return show_status(store, file) if args.command == "status" else show_search(store, args)
+    finally:
+        store.close()
+
+
+def build_parser() -> argparse.ArgumentParser:
+    """Declare the options for running the collector and querying its store."""
     parser = argparse.ArgumentParser(prog="python -m dobermann.collector", description="Collect, normalise and search the company's logs.")
     parser.add_argument("--state", type=Path, default=PROJECT / "var", help="the company's state folder (default: var)")
     parser.add_argument("--data", type=Path, default=DATA, help="where events are stored (default: siem-data)")
@@ -55,22 +74,11 @@ def main(argv: list[str] | None = None) -> int:
     search.add_argument("--limit", type=int, default=50)
     search.add_argument("--raw", action="store_true", help="show the original lines")
     search.add_argument("--json", action="store_true", help="one complete event per line")
-    args = parser.parse_args(argv)
-
-    file = args.data / "events.db"
-    if args.command == "run":
-        return run_collector(args, file)
-    if not file.exists():
-        err.print(f"Nothing has been collected in {args.data} yet. Start with: python -m dobermann.collector run")
-        return 1
-    store = Store(file, read_only=True)
-    try:
-        return show_status(store, file) if args.command == "status" else show_search(store, args)
-    finally:
-        store.close()
+    return parser
 
 
 def moment(text: str) -> str:
+    """Convert a relative duration or ISO timestamp into a UTC query boundary."""
     if m := re.fullmatch(r"(\d+)([smhd])", text):
         ago = dt.timedelta(seconds=int(m[1]) * {"s": 1, "m": 60, "h": 3600, "d": 86400}[m[2]])
         return iso(dt.datetime.now(UTC) - ago)
@@ -82,6 +90,7 @@ def moment(text: str) -> str:
 
 
 def run_collector(args, file: Path) -> int:
+    """Run one collection pass or follow the logs until interrupted."""
     try:
         lock = Lock(args.data / "collector.lock")
     except AlreadyRunning as problem:
@@ -89,7 +98,9 @@ def run_collector(args, file: Path) -> int:
         return 1
     store = Store(file)
     collector = Collector(args.state, store, args.retention_days)
+    total = 0
     try:
+        # Record startup, apply retention, and collect the initial backlog.
         collector.started()
         purged = collector.purge()
         out.print(f"[bold cyan]🐕 Dobermann collector[/] — following {args.state}, storing in {file}")
@@ -100,6 +111,7 @@ def run_collector(args, file: Path) -> int:
         if collector.inventory is None:
             out.print("   The company has not been started yet" + ("." if args.once else "; waiting for it."))
         cleaned = time.monotonic()
+        # Keep following new records and reapply retention once an hour.
         while not args.once:
             time.sleep(args.interval)
             total += collector.catch_up()
@@ -116,6 +128,7 @@ def run_collector(args, file: Path) -> int:
 
 
 def show_status(store: Store, file: Path) -> int:
+    """Print the store's collection totals and counts by source and event type."""
     row = store.db.execute("SELECT count(*) n, min(collected_at) first, max(collected_at) last, count(DISTINCT host) hosts FROM events").fetchone()
     size = sum(f.stat().st_size for f in file.parent.glob(file.name + "*"))
     out.print(f"[bold]{row['n']}[/] events from {row['hosts']} hosts, {size / 2 ** 20:.1f} MB. "
@@ -129,6 +142,7 @@ def show_status(store: Store, file: Path) -> int:
 
 
 def show_search(store: Store, args) -> int:
+    """Print matching events as structured JSON, raw lines, or a summary table."""
     found = store.search(since=args.since, until=args.until, type=args.type, user=args.user, ip=args.ip, host=args.host, source=args.source,
                          outcome=args.outcome, text=args.text, primary=args.primary, limit=args.limit)
     if args.json:

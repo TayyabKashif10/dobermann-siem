@@ -35,11 +35,13 @@ LOGIN_SERVICES = {"vpn": "vpnportal"}
 
 class Unparsed(ValueError):
     def __init__(self, when=None) -> None:
+        """Create a parse error that can carry a partially recovered timestamp."""
         super().__init__("not understood")
         self.when = when
 
 
 def unquote(text: str) -> str:
+    """Decode a quoted log value when it is a valid Python string literal."""
     try:
         return str(ast.literal_eval(text))
     except (ValueError, SyntaxError):
@@ -47,21 +49,39 @@ def unquote(text: str) -> str:
 
 
 def full(pattern: str, text: str) -> re.Match | None:
+    """Match a service message against its complete expected format."""
     return re.fullmatch(pattern, text, re.S)
 
 
 def login(ok: bool, user: str | None, src: str | None, service: str, primary: bool = False, reason: str | None = None, **more) -> dict:
-    kind = "auth.login.success" if ok else "auth.mfa.required" if reason == MFA else "auth.login.failure"
-    return {"event_type": kind, "outcome": "success" if ok else None if kind == "auth.mfa.required" else "failure", "user": user,
-            "src_ip": src, "dest_service": service, "is_primary": int(primary), "reason": None if ok else reason, **more}
+    """Build a common login event, including whether the record is authoritative."""
+    # An MFA prompt belongs between a correct password and a final login decision.
+    if ok:
+        kind, outcome = "auth.login.success", "success"
+    elif reason == MFA:
+        kind, outcome = "auth.mfa.required", None
+    else:
+        kind, outcome = "auth.login.failure", "failure"
+    return {
+        "event_type": kind,
+        "outcome": outcome,
+        "user": user,
+        "src_ip": src,
+        "dest_service": service,
+        "is_primary": int(primary),
+        "reason": None if ok else reason,
+        **more,
+    }
 
 
 def denied(user: str | None, src: str | None, reason: str, **details) -> dict:
+    """Build a denied-access event with the logged policy details."""
     return {"event_type": "access.denied", "outcome": "denied", "user": user, "src_ip": src, "reason": reason, "details": details}
 
 
 # -- network and directory ------------------------------------------------------------
 def firewall(program: str, text: str) -> dict | None:
+    """Parse a firewall decision with its network endpoints and ports."""
     if m := full(rf'(ACCEPT|DROP) IN=(\S+) OUT=(\S+) SRC=({IP}) DST=({IP}) PROTO=(\S+) DPT=(\d+) REASON="(.*)"', text):
         ok = m[1] == "ACCEPT"
         return {"event_type": f"network.connection.{'allowed' if ok else 'denied'}", "outcome": "allowed" if ok else "denied", "src_ip": m[4],
@@ -69,6 +89,7 @@ def firewall(program: str, text: str) -> dict | None:
 
 
 def directory(program: str, text: str) -> dict | None:
+    """Parse directory authentication, search, and account-management messages."""
     if program == "authd":
         if m := full(rf'result=(success|failure) user=({REPR}) service=(\S+) resource=(\S+) src=(\S+) reason="(.*)"', text):
             return login(m[1] == "success", unquote(m[2]), m[5], LOGIN_SERVICES.get(m[3], m[3]), True, m[6], dest=m[4])
@@ -94,12 +115,14 @@ def directory(program: str, text: str) -> dict | None:
 
 
 def dns(program: str, text: str) -> dict | None:
+    """Parse a resolver query and its resulting status."""
     if m := full(rf"client ({IP})#(\d+): query: (.*) IN (\S+) -> (\w+)", text):
         return {"event_type": "dns.query", "src_ip": m[1], "src_port": int(m[2]), "dest_service": "dns", "outcome": "success" if m[5] == "NOERROR" else "failure",
                 "reason": None if m[5] == "NOERROR" else m[5], "details": {"query": m[3], "type": m[4], "answer": m[5]}}
 
 
 def vpn(program: str, text: str) -> dict | None:
+    """Parse tunnel authentication, session assignments, and connection messages."""
     if m := full(rf"session started user=(\S+) src=({IP}) pool_ip=({IP})", text):
         return {"event_type": "vpn.session.start", "outcome": "success", "user": m[1], "src_ip": m[2], "assigned_ip": m[3], "dest_service": "vpnportal"}
     if m := full(rf"session ended user=(\S+) pool_ip=({IP})", text):
@@ -116,6 +139,7 @@ def vpn(program: str, text: str) -> dict | None:
 
 # -- hosts ----------------------------------------------------------------------------
 def auth(program: str, text: str) -> dict | None:
+    """Parse authentication and privilege changes from a host's auth log."""
     if program == "sshd":
         if m := full(rf"Accepted (\w+) for (.*) from ({IP}) port (\d+) ssh2(?:: (\S+))?", text):
             # The directory decides passwords; keys are decided by sshd alone.
@@ -136,11 +160,13 @@ def auth(program: str, text: str) -> dict | None:
 
 
 def audit(line: str) -> dict | None:
+    """Decode and validate a line from the Linux process audit log."""
     if m := full(r'type=EXECVE msg=audit\((\d+\.\d+)\) user="([^"]*)" src="([^"]*)" cwd="([^"]*)" cmd="([^"]*)"', line):
         return {"when": float(m[1]), "event_type": "process.start", "user": m[2], "src_ip": m[3], "details": {"command": m[5], "cwd": m[4]}}
 
 
 def syslog(program: str, text: str) -> dict | None:
+    """Parse the supported service and task messages from the general system log."""
     if program == "systemd" and (m := full(r"(Stopping|Starting) (\S+) by (\S+)", text)):
         return {"event_type": "service.changed", "user": m[3], "details": {"service": m[2], "action": "stop" if m[1] == "Stopping" else "start"}}
     if program == "crontab" and (m := full(r"\((\S+)\) REPLACE \((\S+)\)", text)):
@@ -148,6 +174,7 @@ def syslog(program: str, text: str) -> dict | None:
 
 
 def windows(line: str) -> dict | None:
+    """Convert a Windows Security event ID and fields to a common event."""
     record = json.loads(line)
     data, number = record["EventData"], record["EventID"]
     text = lambda key: str(data[key]) if data.get(key) is not None else None
@@ -181,6 +208,7 @@ def windows(line: str) -> dict | None:
 
 
 def device(program: str, text: str) -> dict | None:
+    """Parse device command and configuration records."""
     if program == "login" and (m := full(rf'(success|failure) user=({REPR}) src=(\S+) proto=telnet reason="(.*)"', text)):
         # A local account never reaches the directory, so this is the only record of it.
         local = m[4] == "local account"
@@ -193,6 +221,7 @@ def device(program: str, text: str) -> dict | None:
 
 # -- data stores and files ------------------------------------------------------------------
 def postgres(line: str) -> dict | None:
+    """Parse PostgreSQL login, statement, or error messages."""
     m = full(rf"(\d{{4}}-\d\d-\d\d \d\d:\d\d:\d\d) \[(\d+)\] (.*?)@(.*?) ({IP})\((\d+)\) (LOG|ERROR|FATAL):  (.*)", line)
     if not m:
         return None
@@ -218,6 +247,7 @@ def postgres(line: str) -> dict | None:
 
 
 def redis(line: str) -> dict | None:
+    """Parse a cache command and capture its arguments and caller."""
     if m := full(rf'(\d+\.\d+) \[0 ({IP}):(\d+)\] "(.*)"', line):
         command, *args = m[4].split('" "')
         return {"when": float(m[1]), "event_type": "cache.command", "src_ip": m[2], "src_port": int(m[3]), "dest_service": "redis",
@@ -228,6 +258,7 @@ FILE_ACTIONS = {"shares": "list", "list": "list", "read": "read", "write": "writ
 
 
 def samba(program: str, text: str) -> dict | None:
+    """Parse a Samba share operation or authentication message."""
     if text.startswith("session_setup|"):
         if m := full(rf"session_setup\|(.*)\|({IP})\|(ok|fail \((.*)\))", text):
             return login(m[3] == "ok", m[1], m[2], "smb", reason=m[4])
@@ -240,6 +271,7 @@ def samba(program: str, text: str) -> dict | None:
 
 
 def ftp(program: str, text: str) -> dict | None:
+    """Parse a file transfer, directory operation, or FTP login."""
     m = full(rf'\[(.*)\] (OK|FAIL) (LOGIN|DELETE|DOWNLOAD|UPLOAD)(?: "(.*)")?(?:, (\d+) bytes)?: Client "({IP})"', text)
     if not m:
         return None
@@ -251,6 +283,7 @@ def ftp(program: str, text: str) -> dict | None:
 
 
 def mail(program: str, text: str) -> dict | None:
+    """Parse SMTP login, delivery, and rejection records."""
     if m := full(rf"client=({IP}) sasl_username=(.*) auth=(ok|failed)", text):
         return login(m[3] == "ok", m[2], m[1], "smtp")
     if m := full(rf"NOQUEUE: reject: RCPT from ({IP}): (\d+ [^;]*); from=<(.*)> to=<(.*)>", text):
@@ -261,6 +294,7 @@ def mail(program: str, text: str) -> dict | None:
 
 
 def printing(program: str, text: str) -> dict | None:
+    """Parse a printer job or refusal."""
     if m := full(rf"job=(\d+) src=({IP}) bytes=(\d+)", text):
         return {"event_type": "print.job", "outcome": "success", "src_ip": m[2], "dest_service": "printer", "details": {"job": m[1], "bytes": int(m[3])}}
 
@@ -271,6 +305,7 @@ LOGIN_PAGES = {"/login", "/portal/login", "/v1/token"}
 
 def nginx(line: str) -> dict | None:
     # Quotes inside every field are escaped by the server, so only one '] "' can exist.
+    """Parse an access record, including its HTTP outcome and original request."""
     m = full(rf'({IP}) - ([^"]*) \[([^\]"]+)\] "(\S+) ([^"]*) HTTP/1\.1" (\d{{3}}) (\d+) "([^"]*)" "([^"]*)"', line)
     if not m:
         return None
@@ -297,7 +332,8 @@ def app(name: str, text: str) -> dict | None:
 
 
 def _app(name: str, text: str) -> dict | None:
-    # Logins. Staff logins repeat the directory's decision; portal customers are known only here.
+    """Recognize login, policy, and business activity in a web app's log message."""
+    # Staff logins repeat the directory's decision. Portal customer logins originate here.
     if m := full(r"login ok user=(\S+) src=(\S+)", text):
         return login(True, m[1], m[2], name)
     if m := full(rf'login failed user=({REPR}) src=(\S+) reason="(.*)"', text):
@@ -364,16 +400,21 @@ ROTATED = re.compile(r"\.(\d{10})$")                                       # Hos
 
 
 def _file(path: str) -> str:
+    """Map the log's virtual path to its parser key, ignoring rotation suffixes."""
     path = ROTATED.sub("", path)
     return next((path[len(folder):] for folder in (LINUX_PATH, IIS_PATH, WINDOWS_PATH) if path.startswith(folder)), path)
 
 
 def known(path: str) -> bool:
-    return _file(path) in WITH_HEADER or _file(path) in WHOLE_LINE
+    """Report whether the file path has a registered parser."""
+    file = _file(path)
+    return file in WITH_HEADER or file in WHOLE_LINE
 
 
 def source_of(path: str) -> str:
-    found = WITH_HEADER.get(_file(path)) or WHOLE_LINE.get(_file(path))
+    """Return the source label for a log path, or unknown if unregistered."""
+    file = _file(path)
+    found = WITH_HEADER.get(file) or WHOLE_LINE.get(file)
     return found[0] if found else "unknown"
 
 
@@ -381,6 +422,7 @@ def parse(path: str, line: str) -> dict:
     """The fields in one line, or Unparsed (with the time, if that much could be read)."""
     file, when = _file(path), None
     try:
+        # Some formats carry their own timestamp. Syslog supplies it in the header.
         if file in WHOLE_LINE:
             event = WHOLE_LINE[file][1](line)
         elif file in WITH_HEADER and (m := HEADER.fullmatch(line)):
@@ -392,6 +434,7 @@ def parse(path: str, line: str) -> dict:
             event = None
     except (ValueError, KeyError, TypeError, AttributeError, RecursionError):   # not what the service writes: someone else wrote it
         event = None
+    # Preserve any header time even when the rest of the line is unrecognized.
     if event is None:
         raise Unparsed(when)
     return event

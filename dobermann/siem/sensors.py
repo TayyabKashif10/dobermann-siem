@@ -56,62 +56,117 @@ class Memory:
     """What happened lately, by name and key: (time, value, event id)."""
 
     def __init__(self) -> None:
+        """Create bounded observation windows indexed by name and correlation key."""
         self.held: dict[tuple[str, str], deque] = defaultdict(lambda: deque(maxlen=1500))
 
     def add(self, name: str, key: str, t: float, value, event: int) -> None:
+        """Record an observation and the event that supports it."""
         self.held[name, key].append((t, value, event))
 
     def recent(self, name: str, key: str, t: float, seconds: float) -> list[tuple]:
-        return [x for x in self.held[name, key] if -5 <= t - x[0] <= seconds] if (name, key) in self.held else []
+        """Return entries within the window, allowing slight timestamp skew."""
+        entries = self.held.get((name, key), ())
+        return [entry for entry in entries if -5 <= t - entry[0] <= seconds]
 
     def drop(self, name: str, key: str) -> None:
+        """Forget observations for a given name and correlation key."""
         self.held.pop((name, key), None)
 
     def prune(self, t: float) -> None:
+        """Drop empty or stale windows from memory."""
         for key in [k for k, q in self.held.items() if not q or t - q[-1][0] > DAY]:
             del self.held[key]
 
 
 def distinct(entries: list[tuple]) -> int:
+    """Count the distinct observed values in a list of memory entries."""
     return len({e[1] for e in entries})
 
 
 def ids(entries: list[tuple]) -> list[int]:
+    """Return the most recent evidence IDs from memory entries."""
     return [e[2] for e in entries][-60:]
 
 
 class Sensors:
     def __init__(self, know: Knowledge, baseline: Baseline, actors: Actors) -> None:
+        """Bind the defensive event handlers and initialize their observation windows."""
         self.know, self.base, self.actors, self.memory = know, baseline, actors, Memory()
-        self.routes = {"auth.login.failure": self.login_failed, "auth.login.success": self.login, "auth.mfa.required": self.code_asked, "auth.token.failure": self.no_token,
-                       "account.locked": self.locked, "account.password_changed": self.password_changed, "account.unlocked": self.unlocked, "access.denied": self.refused,
-                       "network.connection.denied": self.dropped, "network.connection.allowed": self.connected, "web.request": self.web, "db.query": self.query, "db.error": self.db_error,
-                       "cache.command": self.cache, "process.start": self.command, "privilege.denied": self.sudo_refused, "privilege.su": self.su, "device.command": self.device,
-                       "config.changed": self.device, "task.created": self.task, "service.changed": self.service, "dns.query": self.dns, "directory.search": self.directory,
-                       "directory.bind": self.directory, "directory.change_refused": self.directory, "directory.malformed": self.directory, "print.job": self.printed,
-                       "vpn.refused": self.tunnel, "vpn.failed": self.tunnel, "vpn.session.start": self.vpn, "mail.delivered": self.mail, "mail.rejected": self.mail, "mail.sent": self.mail,
-                       "app.diagnostics": self.diagnostics, "app.file_uploaded": self.uploaded, "app.payment_created": self.payment, "app.payment_approved": self.approved,
-                       "app.record_updated": self.record_changed, "app.record_viewed": self.record_viewed, "unparsed": self.unparsed}
+        # Dispatch by normalized event type so each handler can focus on evidence.
+        self.routes = {
+            "auth.login.failure": self.login_failed,
+            "auth.login.success": self.login,
+            "auth.mfa.required": self.code_asked,
+            "auth.token.failure": self.no_token,
+            "account.locked": self.locked,
+            "account.password_changed": self.password_changed,
+            "account.unlocked": self.unlocked,
+            "access.denied": self.refused,
+            "network.connection.denied": self.dropped,
+            "network.connection.allowed": self.connected,
+            "web.request": self.web,
+            "db.query": self.query,
+            "db.error": self.db_error,
+            "cache.command": self.cache,
+            "process.start": self.command,
+            "privilege.denied": self.sudo_refused,
+            "privilege.su": self.su,
+            "device.command": self.device,
+            "config.changed": self.device,
+            "task.created": self.task,
+            "service.changed": self.service,
+            "dns.query": self.dns,
+            "directory.search": self.directory,
+            "directory.bind": self.directory,
+            "directory.change_refused": self.directory,
+            "directory.malformed": self.directory,
+            "print.job": self.printed,
+            "vpn.refused": self.tunnel,
+            "vpn.failed": self.tunnel,
+            "vpn.session.start": self.vpn,
+            "mail.delivered": self.mail,
+            "mail.rejected": self.mail,
+            "mail.sent": self.mail,
+            "app.diagnostics": self.diagnostics,
+            "app.file_uploaded": self.uploaded,
+            "app.payment_created": self.payment,
+            "app.payment_approved": self.approved,
+            "app.record_updated": self.record_changed,
+            "app.record_viewed": self.record_viewed,
+            "unparsed": self.unparsed,
+        }
         for name in ("read", "write", "delete", "list", "access"):
             self.routes[f"file.{name}"] = self.file
         for name in ("truncated", "modified", "deleted", "cleared"):
             self.routes[f"log.{name}"] = self.log_touched
 
     def look(self, event: dict, actor: Actor, t: float) -> list[Signal]:
+        """Dispatch one event and collect the findings produced by its handler."""
         self.event, self.actor, self.t, self.found = event, actor, t, []
         self.key = actor.keys[0]
-        if not event["details"].get("after_tampering"):
-            if handler := self.routes.get(event["event_type"]):
-                handler(event, event["details"])
+        details = event["details"]
+        # Copied lines from a rewritten log are retained as evidence. The sensor
+        # uses the separate log-tampering event to report the rewrite itself.
+        if details.get("after_tampering"):
+            return self.found
+        if handler := self.routes.get(event["event_type"]):
+            handler(event, details)
         return self.found
 
     def say(self, kind: str, tactic: str, weight: float, title: str, technique: str = "", *, events: list[int] | None = None, **more) -> None:
-        if weight >= 0.02:
-            event = self.event
-            more.setdefault("host", event.get("dest_host") or event["host"])
-            more.setdefault("success", event["outcome"] not in ("failure", "denied"))
-            title = PASSWORDS.sub(r"\1***", title)              # incidents are read by more people than logs are
-            self.found.append(Signal(kind, tactic, min(weight, .99), title, technique, self.t, more.pop("actor", self.actor), list(dict.fromkeys([*(events or []), event["id"]])), **more))
+        """Create a finding with sanitized text and deduplicated evidence IDs."""
+        if not weight >= .02:
+            return
+        # Default to the current event's outcome and attribution.
+        event = self.event
+        more.setdefault("host", event.get("dest_host") or event["host"])
+        more.setdefault("success", event["outcome"] not in ("failure", "denied"))
+        actor = more.pop("actor", self.actor)
+
+        # Redact secrets for the incident view and always include the current event.
+        title = PASSWORDS.sub(r"\1***", title)
+        evidence = list(dict.fromkeys([*(events or []), event["id"]]))
+        self.found.append(Signal(kind, tactic, min(weight, .99), title, technique, self.t, actor, evidence, **more))
 
     def recall(self, name: str, value, seconds: float, key: str | None = None) -> list[tuple]:
         """Add this event to a memory and return what that memory holds now."""
@@ -121,6 +176,8 @@ class Sensors:
 
     # -- logging in -----------------------------------------------------------------------
     def login_failed(self, e, d) -> None:
+        """Correlate failed logins by account, source, and authentication step."""
+        # Authentication can appear in several logs. Count the authoritative record.
         if not e["is_primary"]:
             return
         user, source, reason, service = e.get("user") or "?", self.key, e.get("reason") or "", e.get("dest_service") or ""
@@ -134,11 +191,13 @@ class Sensors:
             self.say("not-entitled", "policy-violation", special, f"{user} tried to log in to {service} on {e.get('dest_host')}, which their role does not include", "T1078", mark=f"{service}")
         else:
             self.say("login-failed", "credential-access", special, f"Failed login as {user}: {reason or 'refused'}", "T1110", mark=reason)
+        # Detect repeated failures for the same source and account at two timescales.
         count = len(by_pair)
         self.say("guessing", "credential-access", grade(count, (3, .1), (4, .42), (5, .55), (8, .85), (15, .95)) * (.4 if own else 1),
                  f"{count} failed logins as {user} within 15 minutes", "T1110.001", events=ids(by_pair), mark=user)
         slow = self.memory.recent("fail", f"{source}|{user}", self.t, DAY)
         self.say("slow-guessing", "credential-access", grade(len(slow), (7, .4), (12, .75), (20, .9)) * (.35 if own else 1), f"{len(slow)} failed logins as {user} spread over the day", "T1110.001", events=ids(slow), mark=user)
+        # Distinguish sources that touch many accounts from accounts targeted widely.
         names = distinct(from_source)
         self.say("spraying", "credential-access", grade(names, (2, .15), (3, .55), (5, .8), (8, .95)), f"{names} different accounts tried from one place", "T1110.003", events=ids(from_source))
         places = distinct(to_user)
@@ -151,6 +210,7 @@ class Sensors:
             self.say("distributed-guessing", "credential-access", grade(sources, (4, .3), (5, .55), (8, .85)), f"{people} failed logins from {sources} internet addresses in 20 minutes", "T1110.004", events=ids(crowd), link=("wave:internet",))
 
     def code_asked(self, e, d) -> None:
+        """Track primary MFA challenges that have not led to a successful login."""
         if not e["is_primary"]:
             return
         user = e.get("user") or "?"
@@ -158,6 +218,7 @@ class Sensors:
         self.say("code-pending", "credential-access", grade(len(asked), (1, .04), (2, .3), (3, .62), (5, .88)), f"Right password for {user} but no one-time code given, {len(asked)} times", "T1621", events=ids(asked), mark=user, success=False)
 
     def login(self, e, d) -> None:
+        """Check a successful login against preceding failures, account history, and origin."""
         user, source, service, know = e.get("user") or "?", self.key, e.get("dest_service") or "", self.know
         kind, host, zone = know.kind(user), e.get("src_host"), e.get("src_zone") or ""
         if not e["is_primary"]:
@@ -216,6 +277,7 @@ class Sensors:
                 self.say("found-password-used", "lateral-movement", .9, f"{user} was used shortly after '{path}', which holds its password, was opened from the same place", "T1552.001", events=[number], value=.8)
 
     def _after_reset(self, user, helper, helper_key, source, host, zone, waited, number) -> None:
+        """Correlate a successful login with a recent reset by another account."""
         if helper_key == source or helper == self.know.owner.get(host or ""):
             self.say("reset-and-enter", "privilege-escalation", .9, f"{helper} reset the password of {user} and then logged in as {user}", "T1098", events=[number], link=(f"user:{helper}", f"user:{user}"), value=.6)
         elif zone == "internet":                                 # a caller who talked the helpdesk into it looks like this
@@ -223,18 +285,21 @@ class Sensors:
             self.say("reset-then-remote", "initial-access", weight, f"{user} logged in from the internet {round(waited / 60)} minutes after a password reset by {helper}", "T1098", events=[number], link=(f"user:{helper}", f"user:{user}"), value=.5)
 
     def no_token(self, e, d) -> None:
+        """Track requests for protected data without a valid credential."""
         if not e["is_primary"]:
             return
         tried = self.recall("token", d.get("url", ""), HOUR)
         self.say("no-credentials", "initial-access", grade(len(tried), (1, .5), (3, .62), (8, .88)), f"Protected data asked for without a valid login: {d.get('url')}" + (f", {len(tried)} times" if len(tried) > 1 else ""), "T1190", events=ids(tried), value=.3)
 
     def locked(self, e, d) -> None:
+        """Track distinct accounts locked after failed authentication attempts."""
         if not e["is_primary"]:
             return
         everyone = self.recall("locked", e["user"], HOUR)
         self.say("lockouts", "impact", grade(distinct(everyone), (1, .1), (2, .6), (3, .88)), f"{distinct(everyone)} accounts locked by failed logins", "T1531", events=ids(everyone), success=True)
 
     def password_changed(self, e, d) -> None:
+        """Track password changes and relate helpdesk resets to nearby logins."""
         subject, user = d.get("subject"), e.get("user")
         if e["outcome"] == "failure":
             tries = self.recall("change-failed", subject, HOUR)
@@ -250,11 +315,13 @@ class Sensors:
             self.say("password-changed-elsewhere", "persistence", .4, f"The password of {user} was changed from {e.get('src_host') or e.get('src_zone')}", "T1098", value=.4)
 
     def unlocked(self, e, d) -> None:
+        """Track how many different accounts an actor has unlocked."""
         done = self.recall("unlocks", d.get("subject"), HOUR)
         self.say("unlock", "persistence", grade(distinct(done), (1, .03), (4, .3), (8, .6)), f"{distinct(done)} accounts unlocked by {e.get('user')}", "T1098", events=ids(done))
 
     # -- refusals ----------------------------------------------------------------------------
     def refused(self, e, d) -> None:
+        """Compare denied actions with routine refusals and track repeated probing."""
         user, (place, what) = e.get("user") or "?", refusal(e)
         group = f"refused:{self.know.peers(user)}"
         usual = self.base.seen(group, f"{place}|{what}")
@@ -269,16 +336,19 @@ class Sensors:
             self.say("many-refusals", "discovery", grade(distinct(tried), (2, .62), (3, .78), (5, .94)), f"{user} was refused {distinct(tried)} different things", "T1083", events=ids(tried), value=level)
 
     def sudo_refused(self, e, d) -> None:
+        """Record denied elevated commands and inspect their logged text."""
         wrong = "password" in (e.get("reason") or "")
         tries = self.recall("sudo", d.get("command"), HOUR)
         self.say("sudo-refused", "privilege-escalation", (.2 if wrong else .55) if len(tries) < 3 else .75, f"{e.get('user')} may not run as root on {e['host']}: {d.get('command', '')[:80]}", "T1548.003", events=ids(tries), value=.5)
         self._text(d.get("command") or "", .7)
 
     def su(self, e, d) -> None:
+        """Record a successful or refused account switch."""
         self.say("switch-user", "privilege-escalation", .35 if e["outcome"] == "failure" else .2, f"{e.get('user')} switched to {d.get('subject')} on {e['host']}" + (" (refused)" if e["outcome"] == "failure" else ""), "T1548")
 
     # -- network ---------------------------------------------------------------------------------
     def dropped(self, e, d) -> None:
+        """Assess firewall denials against the baseline and recent connections."""
         if e.get("reason") == CONTAINED:                          # our own doing, not news about them
             return
         source = e.get("src_host") if e.get("src_host") in self.know.servers else e.get("src_zone") or "-"
@@ -291,6 +361,7 @@ class Sensors:
         self.say("port-scan", "discovery", grade(distinct(seen), (2, .6), (3, .78), (6, .95)) * routine, f"{distinct(seen)} closed doors tried from one place", "T1046", events=ids(seen))
 
     def connected(self, e, d) -> None:
+        """Compare allowed connections with normal routes and recent traffic volume."""
         host = e.get("src_host")
         source, target = host if host in self.know.servers else e.get("src_zone") or "-", e.get("dest_host") or "?"
         value = f"{target if target in self.know.servers else 'workstation'}:{e.get('dest_port')}"
@@ -303,14 +374,17 @@ class Sensors:
         self.say("flood", "impact", grade(len(rush), (150, .3), (400, .8)), f"{len(rush)} connections within a minute", "T1499", events=ids(rush))
 
     def tunnel(self, e, d) -> None:
+        """Track repeated refused or failed connections over the VPN."""
         tries = self.recall("tunnel", e["event_type"], HOUR)
         self.say("tunnel-trouble", "initial-access", grade(len(tries), (1, .15), (3, .4), (6, .7)), f"{len(tries)} refused or failed connections through the VPN", "T1133", events=ids(tries))
 
     def vpn(self, e, d) -> None:
+        """Record the opening of a VPN session as contextual evidence."""
         self.say("vpn-session", "initial-access", .1 if self.actor.kind == "contractor" else .04, f"{e.get('user')} opened a VPN session from {e.get('src_ip')}", "T1133")
 
     # -- web --------------------------------------------------------------------------------------
     def web(self, e, d) -> None:
+        """Evaluate web request patterns, missing pages, and repeated errors."""
         url, status, host = d.get("url", ""), d.get("status", 0), e["host"]
         shape, item = web_shape(url)
         for trait in web_traits(url):
@@ -341,11 +415,13 @@ class Sensors:
             self.say("page-refused", "policy-violation", .05, f"{host} refused {url[:80]}", "T1083", mark=shape)
 
     def diagnostics(self, e, d) -> None:
+        """Flag suspicious command text in a logged diagnostics request."""
         command = d.get("command") or ""
         if METACHARACTERS.search(command):
             self.say("command-injection", "execution", .9, f"A web form on {e['host']} was made to run commands: {command[:110]}", "T1059.004", value=.8, floor=.6)
 
     def uploaded(self, e, d) -> None:
+        """Assess uploaded files by type and recent upload activity."""
         name = d.get("path") or ""
         if SCRIPTS.search(name):
             self.say("script-upload", "persistence", .82, f"{e.get('user')} uploaded a program to the web server: {name[:60]}", "T1505.003", value=.6)
@@ -357,6 +433,7 @@ class Sensors:
 
     # -- files ------------------------------------------------------------------------------------
     def file(self, e, d) -> None:
+        """Assess file access using sensitivity, ownership context, and recent operations."""
         verb, path, ftp = e["event_type"].split(".")[1], str(d.get("path") or "").replace("\\", "/").lstrip("/"), e.get("dest_service") == "ftp"
         if e["outcome"] == "failure":
             missing = self.recall("no-file", path, HOUR)
@@ -367,42 +444,60 @@ class Sensors:
             shares = self.recall("shares", share, HOUR)
             self.say("share-tour", "discovery", grade(distinct(shares), (3, .05), (4, .2), (6, .5)), f"{distinct(shares)} shares listed", "T1135", events=ids(shares))
             return
-        if verb == "read" or verb == "access":
-            if self.know.is_decoy(path):
-                self.say("decoy-opened", "collection", .95, f"The decoy file '{path}' was opened", "T1083", value=.6, floor=.8)
-            if self.know.is_secret(path):
-                self.memory.add("secret", self.key, self.t, path, e["id"])
-                self.say("secret-document", "credential-access", .24, f"'{path}', a document with a password or account in it, was opened", "T1552.001", value=.6)
-            read = self.recall("read", path, 1800)
-            made = self._made()
-            read = [x for x in read if x[1] not in made]       # reading back one's own work is not collecting
-            folders = {x[1].rsplit("/", 1)[0] for x in read}
-            self.say("bulk-read", "collection", grade(distinct(read), (6, .12), (8, .35), (12, .62), (20, .85), (40, .95)), f"{distinct(read)} files from {len(folders)} folders read within half an hour", "T1039", events=ids(read), value=level)
-            if level >= .5:
-                self.memory.add("sensitive", self.key, self.t, path, e["id"])
-                self.say("sensitive-read", "collection", .03 + .05 * level, f"'{path}' was read", "T1039", mark=path, value=level)
+        if verb in ("read", "access"):
+            self._file_read(path, level, e["id"])
         elif verb == "write":
-            wrote = self.recall("write", path, 1800)
-            ending = path.rsplit(".", 1)[-1].lower() if "." in path.rsplit("/", 1)[-1] else ""
-            before = {x[1] for x in self.memory.recent("read", self.key, self.t, 1800)}
-            made = self._made()
-            touched = (before - made) & {x[1].rsplit(".", 1)[0] if ending not in KNOWN_ENDINGS else x[1] for x in wrote}
-            self.say("bulk-write", "impact", grade(distinct(wrote), (6, .15), (9, .45), (15, .75), (30, .92)) * (1 if touched else .5), f"{distinct(wrote)} files written within half an hour", "T1486", events=ids(wrote), value=level)
-            if ending and ending not in KNOWN_ENDINGS and not SCRIPTS.search(path):
-                odd = [x for x in wrote if x[1].lower().endswith("." + ending)]
-                self.say("odd-ending", "impact", grade(distinct(odd), (1, .15), (2, .5), (4, .88)), f"{distinct(odd)} files now end in .{ending}", "T1486", events=ids(odd), mark=ending, value=level)
-            if RANSOM_NOTE.search(path):
-                self.say("ransom-note", "impact", .6, f"A file that reads like a ransom note: '{path}'", "T1486", value=.6)
-            if SCRIPTS.search(path):
-                self.say("program-on-share", "lateral-movement", .5, f"A program was put on a share: '{path}'", "T1080", mark=path)
-            self.say("read-then-replaced", "impact", grade(len(touched), (3, .4), (5, .75), (10, .93)), f"{len(touched)} files were read and then replaced", "T1486", events=ids(wrote), value=level)
+            self._file_write(path, level)
         elif verb == "delete":
-            gone = self.recall("delete", path, 1800)
-            made = self._made()
-            foreign = [x for x in gone if x[1] not in made]
-            self.say("bulk-delete", "impact", max(grade(distinct(foreign), (1, .08), (3, .4), (5, .7), (10, .93)), grade(distinct(gone), (5, .1), (12, .3), (30, .6))), f"{distinct(gone)} files deleted, {distinct(foreign)} of them not their own", "T1485", events=ids(gone), value=max(level, .4))
+            self._file_delete(path, level)
         if ftp and e.get("user") in ("anonymous", "ftp"):
             self.say(f"anonymous-{verb}", "exfiltration" if verb == "write" else "collection", .45 if verb == "write" else .22, f"An anonymous visitor {'left' if verb == 'write' else 'took'} '{path}'", "T1048", mark=path)
+
+    def _file_read(self, path: str, level: float, event_id: int) -> None:
+        """Record reads of monitored files and flag broad collection activity."""
+        # Recognize specifically monitored files before scoring the read volume.
+        if self.know.is_decoy(path):
+            self.say("decoy-opened", "collection", .95, f"The decoy file '{path}' was opened", "T1083", value=.6, floor=.8)
+        if self.know.is_secret(path):
+            self.memory.add("secret", self.key, self.t, path, event_id)
+            self.say("secret-document", "credential-access", .24, f"'{path}', a document with a password or account in it, was opened", "T1552.001", value=.6)
+
+        # Exclude files the actor created from the collection count.
+        read = self.recall("read", path, 1800)
+        made = self._made()
+        read = [x for x in read if x[1] not in made]
+        folders = {x[1].rsplit("/", 1)[0] for x in read}
+        self.say("bulk-read", "collection", grade(distinct(read), (6, .12), (8, .35), (12, .62), (20, .85), (40, .95)), f"{distinct(read)} files from {len(folders)} folders read within half an hour", "T1039", events=ids(read), value=level)
+        if level >= .5:
+            self.memory.add("sensitive", self.key, self.t, path, event_id)
+            self.say("sensitive-read", "collection", .03 + .05 * level, f"'{path}' was read", "T1039", mark=path, value=level)
+
+    def _file_write(self, path: str, level: float) -> None:
+        """Detect unusually broad writes and replacements of previously read files."""
+        # Compare new writes with files the actor read but did not create.
+        wrote = self.recall("write", path, 1800)
+        ending = path.rsplit(".", 1)[-1].lower() if "." in path.rsplit("/", 1)[-1] else ""
+        before = {x[1] for x in self.memory.recent("read", self.key, self.t, 1800)}
+        made = self._made()
+        touched = (before - made) & {x[1].rsplit(".", 1)[0] if ending not in KNOWN_ENDINGS else x[1] for x in wrote}
+        self.say("bulk-write", "impact", grade(distinct(wrote), (6, .15), (9, .45), (15, .75), (30, .92)) * (1 if touched else .5), f"{distinct(wrote)} files written within half an hour", "T1486", events=ids(wrote), value=level)
+
+        # Classify suspicious names separately from the write volume.
+        if ending and ending not in KNOWN_ENDINGS and not SCRIPTS.search(path):
+            odd = [x for x in wrote if x[1].lower().endswith("." + ending)]
+            self.say("odd-ending", "impact", grade(distinct(odd), (1, .15), (2, .5), (4, .88)), f"{distinct(odd)} files now end in .{ending}", "T1486", events=ids(odd), mark=ending, value=level)
+        if RANSOM_NOTE.search(path):
+            self.say("ransom-note", "impact", .6, f"A file that reads like a ransom note: '{path}'", "T1486", value=.6)
+        if SCRIPTS.search(path):
+            self.say("program-on-share", "lateral-movement", .5, f"A program was put on a share: '{path}'", "T1080", mark=path)
+        self.say("read-then-replaced", "impact", grade(len(touched), (3, .4), (5, .75), (10, .93)), f"{len(touched)} files were read and then replaced", "T1486", events=ids(wrote), value=level)
+
+    def _file_delete(self, path: str, level: float) -> None:
+        """Assess deletion volume and whether the actor created the files."""
+        gone = self.recall("delete", path, 1800)
+        made = self._made()
+        foreign = [x for x in gone if x[1] not in made]
+        self.say("bulk-delete", "impact", max(grade(distinct(foreign), (1, .08), (3, .4), (5, .7), (10, .93)), grade(distinct(gone), (5, .1), (12, .3), (30, .6))), f"{distinct(gone)} files deleted, {distinct(foreign)} of them not their own", "T1485", events=ids(gone), value=max(level, .4))
 
     def _made(self) -> set[str]:
         """Files this actor made: written before they were ever read. Overwriting somebody's file does not make it theirs."""
@@ -415,6 +510,7 @@ class Sensors:
         return made
 
     def printed(self, e, d) -> None:
+        """Relate print activity to job volume and recent reads of sensitive files."""
         jobs = self.recall("print", d.get("job"), HOUR)
         self.say("print", "exfiltration", grade(len(jobs), (1, .04), (4, .3), (8, .6)) + (.15 if (d.get("bytes") or 0) > 40_000 else 0), f"{len(jobs)} print job(s) from {e.get('src_host') or e.get('src_ip')}", "T1052", events=ids(jobs))
         if taken := self.memory.recent("sensitive", self.key, self.t, 600):
@@ -422,6 +518,7 @@ class Sensors:
 
     # -- data ----------------------------------------------------------------------------------------
     def query(self, e, d) -> None:
+        """Assess a logged statement using query traits, sensitivity, and normal workload."""
         user, statement, database = e.get("user") or "?", d.get("statement", ""), d.get("database", "")
         sql, kind, host, zone = read_sql(statement), self.know.kind(user), e.get("src_host"), e.get("src_zone") or ""
         group, shape = f"sql:{self.know.peers(user)}@{origin_class(self.know, e)}", sql_shape(statement)
@@ -449,11 +546,13 @@ class Sensors:
             self.say("secrets-table", "credential-access", .55, f"{user} read {' and '.join(sql.tables)}", "T1555", value=1.0)
 
     def db_error(self, e, d) -> None:
+        """Track repeated database errors caused by application queries."""
         if e["host"] != "db01":
             wrong = self.recall("db-error", e.get("reason"), HOUR)
             self.say("broken-queries", "initial-access", grade(len(wrong), (1, .12), (2, .3), (3, .55), (6, .8)), f"{len(wrong)} malformed queries through {e['host']}: {(e.get('reason') or '')[:80]}", "T1190", events=ids(wrong), success=False)
 
     def cache(self, e, d) -> None:
+        """Assess administrative cache commands and repeated session reads."""
         command, source = d.get("command", ""), e.get("src_host") or e.get("src_zone") or "-"
         strange = max(self.base.novelty(f"cache:{source}", command), .6 if source not in FRONTS else 0)
         stranger = source not in FRONTS
@@ -468,11 +567,13 @@ class Sensors:
 
     # -- command lines ---------------------------------------------------------------------------------
     def _text(self, command: str, factor: float = 1.0) -> None:
+        """Turn matched shell command traits into weighted findings."""
         for trait in shell_traits(command):
             self.say(f"cmd-{trait.name}", trait.tactic, trait.weight * factor, f"{trait.title}: {command[:110]}", trait.technique, host=self.event["host"],
                      value=max(self.know.criticality(self.event["host"]), .3), floor=.6 if trait.weight >= .9 else 0)
 
     def command(self, e, d) -> None:
+        """Assess process starts using command traits, origin, and baseline frequency."""
         command, user, kind = d.get("command") or "", e.get("user"), self.know.kind(e.get("user"))
         host, tool = e["host"], program(command)
         if user == "www-data":
@@ -490,14 +591,17 @@ class Sensors:
             self.say("unusual-command", "execution", (.12 if kind == "admin" else .2) * strange, f"{human or user} ran {tool}, which accounts like this do not", "T1059", bits=self.base.bits(group, tool), mark=tool, host=host)
 
     def task(self, e, d) -> None:
+        """Record creation of a scheduled task as persistence evidence."""
         self.say("job-created", "persistence", .42, f"{e.get('user')} created a {d.get('kind') or 'task'} on {e['host']}: {d.get('command') or d.get('name') or ''}"[:140], "T1053", value=.5)
 
     def service(self, e, d) -> None:
+        """Track distinct services stopped by the actor."""
         if d.get("action") == "stop":
             stopped = self.recall("stopped", f"{e['host']}/{d.get('service')}", HOUR)
             self.say("service-stopped", "impact", grade(distinct(stopped), (1, .07), (2, .3), (3, .6), (5, .85)), f"{distinct(stopped)} service(s) stopped, last {d.get('service')} on {e['host']}", "T1489", events=ids(stopped), value=self.know.criticality(e["host"]))
 
     def log_touched(self, e, d) -> None:
+        """Flag altered logs and attach the affected machine to the finding."""
         what = e["event_type"].split(".")[1]
         actor = self.actor
         for since, who, src, keys in reversed(self.actors.shells[e["host"]]):
@@ -507,6 +611,7 @@ class Sensors:
         self.say("log-altered", "defense-evasion", .92, f"A log on {e['host']} was {what}: {e.get('reason') or d.get('message') or ''}"[:140], "T1070", actor=actor, host=e["host"], success=True, value=max(self.know.criticality(e["host"]), .6), floor=.75)
 
     def device(self, e, d) -> None:
+        """Assess network device commands and logged configuration changes."""
         text = d.get("command") or d.get("change") or ""
         user, words = e.get("user"), text.lower().split()
         if words[:1] in (["show"], ["exit"], ["write"], ["enable"], ["help"]):
@@ -522,6 +627,7 @@ class Sensors:
 
     # -- directory and names ---------------------------------------------------------------------------
     def directory(self, e, d) -> None:
+        """Track directory enumeration and refused or malformed operations."""
         kind, user = e["event_type"], e.get("user") or "nobody"
         if kind == "directory.change_refused":
             self.say("directory-change", "privilege-escalation", .75, f"{user} tried to change the directory ({d.get('operation')})", "T1098", value=.9)
@@ -540,6 +646,7 @@ class Sensors:
             self.say("directory-harvest", "discovery", max(grade(len(wide), (1, .3), (2, .58), (3, .8), (5, .92)), grade(total, (120, .45), (300, .75))), f"{total} directory entries pulled by {user} in {len(wide)} searches", "T1087.002", events=ids(wide), value=.4)
 
     def dns(self, e, d) -> None:
+        """Assess unusual name lookups and repeated discovery activity."""
         name = str(d.get("query") or "").lower().rstrip(".")
         label = name.split(".")[0]
         if len(label) >= 20:
@@ -557,6 +664,7 @@ class Sensors:
 
     # -- mail and money ---------------------------------------------------------------------------------
     def mail(self, e, d) -> None:
+        """Assess mail refusals, sender identity, volume, and outbound destinations."""
         kind, sender, to = e["event_type"], str(d.get("from") or "").lower(), d.get("to") or []
         domain = sender.rpartition("@")[2]
         if kind == "mail.rejected":
@@ -583,6 +691,7 @@ class Sensors:
             self.say("mail-outside", "exfiltration", .45 if took else .1, f"{e.get('user')} mailed {outside[0]}" + (f" after reading '{took[-1][1]}'" if took else ""), "T1048", events=ids(took[-3:]))
 
     def payment(self, e, d) -> None:
+        """Compare payment size and frequency with normal transaction activity."""
         amount, user = d.get("amount") or 0, e.get("user")
         made = self.recall("payments", e["id"], HOUR, f"user:{user}")
         spread = self.base.deviation("payment", amount)
@@ -591,9 +700,11 @@ class Sensors:
         self.say("many-payments", "impact", grade(len(made), (5, .2), (7, .55), (12, .85)), f"{user} created {len(made)} payments within an hour", "T1657", events=ids(made), value=.8)
 
     def approved(self, e, d) -> None:
+        """Record a payment release as contextual evidence."""
         self.say("payment-released", "impact", .03, f"{e.get('user')} released payment {d.get('payment')}", "T1657", mark=str(d.get("payment")), value=.5)
 
     def record_changed(self, e, d) -> None:
+        """Assess bulk changes to application records against normal values."""
         changed = self.recall("changed", (d.get("module"), d.get("record"), d.get("value")), 1800, f"user:{e.get('user')}")
         same = max((sum(1 for x in changed if x[1][0] == m) for m in {x[1][0] for x in changed}), default=0)
         # A count gives a different number each time, and orders are marked shipped every day; tampering sets many records to
@@ -603,6 +714,7 @@ class Sensors:
         self.say("mass-change", "impact", grade(same, (6, .12), (9, .45), (14, .72), (25, .9)) * (.4 if varied or usual else 1), f"{e.get('user')} changed {same} {d.get('module')} records within half an hour", "T1565.001", events=ids(changed), value=.6)
 
     def record_viewed(self, e, d) -> None:
+        """Track access to distinct employee records by the same actor."""
         user, subject = e.get("user"), d.get("subject")
         if user == subject:
             return
@@ -612,6 +724,7 @@ class Sensors:
         self.say("personnel-records", "collection", grade(distinct(seen), *steps), f"{user} opened the records of {distinct(seen)} colleagues within an hour", "T1213", events=ids(seen), value=.9)
 
     def unparsed(self, e, d) -> None:
+        """Flag an unexpected format in a native host log."""
         self.say("strange-log-line", "defense-evasion", .3, f"A line in {e.get('log_path')} on {e['host']} is not something the service writes", "T1070", host=e["host"])
 
 

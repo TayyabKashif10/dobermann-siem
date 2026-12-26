@@ -93,11 +93,13 @@ def total(habits: dict[tuple, dict], without_part: int | None = None, without_ki
 
 
 def _start(folder: str) -> None:
+    """Load recorded events and inventory into the training worker's local cache."""
     episodes, book = load_episodes(Path(folder))
     _shared.update(episodes=episodes, know=Knowledge(book), bases={})
 
 
 def _habits(family: str) -> dict[tuple, dict]:
+    """Learn and serialize a baseline for each partition of one normal workload."""
     bases = {part: Baseline() for part in range(PARTS)}
     for episode in _shared["episodes"]:
         if episode["family"] == family:
@@ -106,6 +108,7 @@ def _habits(family: str) -> dict[tuple, dict]:
 
 
 def _base(habits: dict, part: int | None = None, kind: str = "") -> Baseline:
+    """Reuse or build a baseline with the requested partition or workload held out."""
     if (part, kind) not in _shared["bases"]:
         _shared["bases"][part, kind] = total(habits, part, kind)
     return _shared["bases"][part, kind]
@@ -116,6 +119,7 @@ def _lives(detector: Detector, events: list[dict]) -> dict[int, tuple]:
     lives: dict[int, tuple] = {}
 
     def watch(case, signal) -> None:
+        """Capture the case's features after a finding changes its evidence."""
         lives.setdefault(case.number, (case, []))[1].append(features(case, _shared["know"]))
     detector.feed(events, watch)
     return lives
@@ -127,6 +131,7 @@ def _sample(rows: list, chance: random.Random) -> list:
 
 
 def _table(rows: list) -> np.ndarray:
+    """Convert sample rows to a matrix with one column per model feature."""
     return np.array(rows, np.float32).reshape(-1, len(FEATURES))
 
 
@@ -204,14 +209,17 @@ def leave_out(normal: list[dict], unknown: list[dict]) -> tuple[dict, dict]:
 
 
 def best(expects: dict, without: str = "") -> tuple[float, float]:
+    """Choose the settings with highest mean likelihood across the included workloads."""
     return max(SETTINGS, key=lambda s: np.mean([v for f, v in expects[s].items() if f != without]))
 
 
 def raised(model: Model, samples: list[dict], floors: bool) -> np.ndarray:
+    """Return whether each recorded session reached the incident risk threshold."""
     return np.array([len(s["rows"]) > 0 and model.risks(s["rows"], floors).max() >= .5 for s in samples])
 
 
 def train(folder: Path, out: Path = FOLDER, workers: int = 6, say=print) -> dict:
+    """Fit and evaluate the model on recorded events, then save the model and baseline."""
     started = time.time()
     episodes, _ = load_episodes(folder)
     good, bad = sorted({e["family"] for e in episodes if e["part"] is not None}), sorted({e["family"] for e in episodes if e["malicious"]})
@@ -287,6 +295,7 @@ def train(folder: Path, out: Path = FOLDER, workers: int = 6, say=print) -> dict
 
 
 def load_baseline(folder: Path = FOLDER) -> Baseline:
+    """Read the compressed normal baseline saved alongside the trained model."""
     return Baseline.load(json.loads(gzip.decompress((folder / "baseline.json.gz").read_bytes())))
 
 

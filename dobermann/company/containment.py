@@ -13,6 +13,7 @@ KINDS = ("account", "address", "machine")
 
 class Containment:
     def __init__(self, company) -> None:
+        """Load persisted containment entries and reapply their network blocks."""
         self.company = company
         self.file = company.state / "containment.json"
         saved = json.loads(self.file.read_text("utf-8")) if self.file.exists() else {}
@@ -21,9 +22,11 @@ class Containment:
         self._block()
 
     def __contains__(self, key: str) -> bool:
+        """Report whether a containment key is currently held."""
         return key in self.held
 
     def _ip(self, key: str) -> str | None:
+        """Resolve a held workstation or network address to its IP."""
         kind, _, name = key.partition(":")
         if kind == "machine":
             host = self.company.hosts.get(name)
@@ -31,13 +34,16 @@ class Containment:
         return name if kind == "address" else None
 
     def _block(self) -> None:
+        """Refresh the firewall's blocked addresses from held entries."""
         self.company.fabric.blocked = {ip for key in self.held if (ip := self._ip(key))}
 
     def _keep(self) -> None:
+        """Apply network blocks and save the current containment state."""
         self._block()
         self.file.write_text(json.dumps({"held": self.held, "past": self.past}, indent=1), "utf-8")
 
     def remember(self, keys) -> None:
+        """Refresh the bounded history of recently contained keys."""
         self.past = [*[p for p in self.past if p not in keys], *keys][-2000:]
         self._keep()
 

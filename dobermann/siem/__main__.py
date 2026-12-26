@@ -32,6 +32,7 @@ COLOURS = {1: "bold white on red", 2: "red", 3: "yellow", 4: "dim"}
 
 
 def main(argv: list[str] | None = None) -> int:
+    """Parse SIEM options and dispatch the requested command."""
     for stream in (sys.stdout, sys.stderr):
         if hasattr(stream, "reconfigure"):
             stream.reconfigure(errors="replace")
@@ -79,6 +80,7 @@ def main(argv: list[str] | None = None) -> int:
 
 
 def report(message) -> None:
+    """Print a service message or a short incident alert."""
     if isinstance(message, str):
         out.print(message)
         return
@@ -87,6 +89,7 @@ def report(message) -> None:
 
 
 def start(args) -> int:
+    """Validate live service settings and run the SIEM."""
     from .engine import Engine
     from .service import Service
     if not (FOLDER / "model.json").exists():
@@ -122,6 +125,7 @@ def start(args) -> int:
 
 
 def show_list(incidents: Incidents, args) -> int:
+    """Print the incidents matching the requested filters."""
     found = [i for i in incidents.list(since=args.since or "", most=args.priority, limit=500) if args.all or i["status"] in ("open", "investigating")]
     if args.json:
         for incident in found:
@@ -135,6 +139,7 @@ def show_list(incidents: Incidents, args) -> int:
 
 
 def show_one(incidents: Incidents, args) -> int:
+    """Print one incident and its findings and response advice."""
     i = incidents.get(args.id)
     if not i:
         err.print(f"There is no incident {args.id}.")
@@ -161,6 +166,7 @@ def show_one(incidents: Incidents, args) -> int:
 
 
 def settle(incidents: Incidents, args) -> int:
+    """Apply the analyst's selected status and optional note."""
     if not incidents.set_status(args.id, args.status, args.note):
         err.print(f"There is no incident {args.id}.")
         return 1
@@ -169,6 +175,7 @@ def settle(incidents: Incidents, args) -> int:
 
 
 def show_status(incidents: Incidents, args) -> int:
+    """Print the SIEM's store statistics and incident summary."""
     found = [i for i in incidents.list(limit=5000) if i["status"] in ("open", "investigating")]
     out.print(f"Last active {incidents.meta('last_run') or 'never'} (UTC), events analysed up to number {incidents.meta('cursor') or 0}.")
     out.print("Open incidents: " + ", ".join(f"P{p} {sum(i['priority'] == p for i in found)}" for p in PRIORITIES))
@@ -196,6 +203,7 @@ def test_run(args) -> int:
 
 
 def teach(args) -> int:
+    """Train the detector from recorded episodes and save the result."""
     from .train import RANGE, train
     if args.record:
         from .lab.record import record

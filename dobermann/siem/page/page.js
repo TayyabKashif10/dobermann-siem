@@ -7,6 +7,7 @@ import * as logs from "./logs.js";
 
 let view = null, last = null, busy = false;
 
+/** Mount the dashboard view selected by the address fragment. */
 async function route() {
   const [path, query] = location.hash.replace(/^#/, "").split("?"), at = path.split("/").filter(Boolean), id = /^\d+$/.test(at[1] || "") ? Number(at[1]) : null;
   hideTip();
@@ -20,6 +21,7 @@ async function route() {
   if (view === "report") await report.start(node, id).catch(() => node.replaceChildren(make("p", {}, "The SIEM is not answering. Reload to try again.")));
   if (last) draw(); else tick();
 }
+/** Refresh connection status, incident counts, and the active view. */
 function draw() {
   const {events} = last, age = events.last ? (new Date(last.now) - new Date(events.last)) / 1000 : null;
   const quiet = age > 120, behind = events.waiting > 200;
@@ -31,6 +33,7 @@ function draw() {
   if (view === "overview") overview.show(last);
   if (view === "incidents") incidents.show(last);
 }
+/** Poll the overview endpoint when a refresh can be displayed. */
 async function tick() {
   if (busy || document.hidden && last) return;
   busy = true;

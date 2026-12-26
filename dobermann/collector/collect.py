@@ -9,10 +9,12 @@ from __future__ import annotations
 import datetime as dt
 import json
 import os
+import sqlite3
 import sys
 import time
 from collections import Counter
 from pathlib import Path
+from typing import BinaryIO
 
 import yaml
 
@@ -58,15 +60,17 @@ class CompanyChanged(Exception):
 
 
 class AlreadyRunning(RuntimeError):
-    pass
+    """The collector's database is already leased by another process."""
 
 
 class Lock:
     """Two collectors on one store would file everything twice."""
 
     def __init__(self, path: Path) -> None:
+        """Open the lock file and acquire an exclusive, nonblocking lease."""
         path.parent.mkdir(parents=True, exist_ok=True)
         self.handle = open(path, "a+b")
+        # Keep the handle open for as long as we own the platform's file lock.
         try:
             if sys.platform == "win32":
                 self.handle.seek(0)
@@ -79,11 +83,13 @@ class Lock:
             raise AlreadyRunning("another collector is already using this store") from None
 
     def release(self) -> None:
+        """Release the lease by closing its file handle."""
         self.handle.close()
 
 
 class Collector:
     def __init__(self, state: Path, store: Store, retention_days: float | None = None) -> None:
+        """Bind the collector to company state and initialize its file caches."""
         self.state, self.store = Path(state), store
         logging = yaml.safe_load((PACKAGE / "policies.yaml").read_text("utf-8"))["logging"]
         self.host_retention = logging["retention_days"] * 86400            # hosts drop their own old logs after this
@@ -102,6 +108,7 @@ class Collector:
             return None
 
     def _refresh_inventory(self) -> bool:
+        """Reload the host inventory if it changed and report whether it is available."""
         file = self.state / "hosts.json"
         try:
             changed = file.stat().st_mtime_ns
@@ -118,30 +125,36 @@ class Collector:
         created = self._created()
         if created is None or not self._refresh_inventory():
             return 0
-        seen, missing = dict(self._seen), Counter(self._missing)
+
+        # The store rolls back its file positions. Keep a corresponding snapshot
+        # of the in-memory caches so a failed round can be read again.
+        seen = self._seen.copy()
+        missing = self._missing.copy()
         try:
             with self.store.transaction():
                 events = self._rebuilt(created) + self._round()
+                # The state may have been rebuilt while the files were being read.
                 if self._created() != created:
                     raise CompanyChanged
                 self.store.add(events)
                 if events:
                     self.store.set_meta("last_collected", iso(dt.datetime.now(UTC)))
             return len(events)
-        except CompanyChanged:
+        except BaseException as problem:
             self._seen, self._missing = seen, missing
-            return 0
-        except BaseException:
-            self._seen, self._missing = seen, missing           # nothing was saved, so read it again
+            if isinstance(problem, CompanyChanged):
+                return 0
             raise
 
     def catch_up(self) -> int:
+        """Poll until a round produces no events and return the total collected."""
         total = 0
         while count := self.poll():
             total += count
         return total
 
     def _rebuilt(self, created: str) -> list[dict]:
+        """Discard file positions for a previous company build and record the reset."""
         before = self.store.meta("company_created")
         if before == created:
             return []
@@ -152,11 +165,13 @@ class Collector:
         return [self.note("collector.company_reset", reason="the company was rebuilt; its logs start again")] if before else []
 
     def _round(self) -> list[dict]:
+        """Read new data from present files and report files that disappeared."""
         events: list[dict] = []
         places = {(r["host"], r["file_id"]): r for r in self.store.db.execute("SELECT * FROM files")}
         present = set()
         for host, path, real in self._files():
             try:
+                # Track identity as well as the path so a rename preserves the offset.
                 info = os.stat(real)
                 key = (host, identity(info))
                 present.add(key)
@@ -170,19 +185,28 @@ class Collector:
             events += found
             if finished:
                 self._seen[key] = stamp
+        events.extend(self._deleted_files(places, present))
+        return events
+
+    def _deleted_files(self, places: dict, present: set[tuple[str, str]]) -> list[dict]:
+        """Forget files absent for two rounds and report unexpected deletions."""
+        events = []
         for key, place in places.items():
             if key in present:
                 self._missing.pop(key, None)
                 continue
             self._missing[key] += 1
-            if self._missing[key] < 2:                          # it may be between two names, mid-rotation
+            # Give a file one round to reappear after rotation.
+            if self._missing[key] < 2:
                 continue
             del self._missing[key]
             self._seen.pop(key, None)
             self.store.db.execute("DELETE FROM files WHERE host = ? AND file_id = ?", key)
-            rotated = ROTATED.search(place["path"])
-            if not (rotated and time.time() - int(rotated[1]) > self.host_retention):
-                events.append(self.note("log.deleted", key[0], place["path"], f"{place['path']} was deleted"))
+            path = place["path"]
+            rotated = ROTATED.search(path)
+            if rotated and time.time() - int(rotated[1]) > self.host_retention:
+                continue
+            events.append(self.note("log.deleted", key[0], path, f"{path} was deleted"))
         return events
 
     def _files(self):
@@ -198,54 +222,84 @@ class Collector:
                             yield host, folder + real.relative_to(base).as_posix(), real
 
     # -- one file ------------------------------------------------------------------
-    def _read(self, host: str, path: str, real: Path, file_id: str, place, so_far: list[dict]) -> tuple[list[dict], bool]:
-        """New lines of one file. The second value is False if there is more to read.
-        `so_far` holds this round's events, which are not in the store yet."""
+    def _read(
+        self, host: str, path: str, real: Path, file_id: str, place: sqlite3.Row | None,
+        so_far: list[dict],
+    ) -> tuple[list[dict], bool]:
+        """Read one file, returning its events and whether it reached the end."""
         events: list[dict] = []
         offset, tail = (place["offset"], place["tail"]) if place else (0, b"")
         # A new file under an odd or an already rotated name may be a copy of a log we have.
-        repeats = place is None and (not known(path) or bool(ROTATED.search(path)))
+        rotated = bool(ROTATED.search(path))
+        repeats = place is None and (not known(path) or rotated)
         with open(real, "rb", buffering=0, opener=_shared) as file:
             info = os.fstat(file.fileno())
             if file_id != identity(info):                       # rotated between looking and opening
                 raise FileNotFoundError(path)
-            size, limit = info.st_size, CHUNK
-            file.seek(max(offset - len(tail), 0))
-            if size < offset or file.read(len(tail)) != tail:
-                kind = "truncated" if size < offset else "modified"
-                events.append(self.note(f"log.{kind}", host, path, f"{path} was {kind} on the host", {"size_before": offset, "size_now": size}))
-                offset, limit, repeats = 0, size, True          # start over, skipping what is already stored
-            file.seek(offset)
-            data = bytearray()
-            while len(data) < limit and (piece := file.read(limit - len(data))):
-                data += piece
-        text = bytes(data).translate(_SCRAMBLE)
-        end = text.rfind(b"\n") + 1
-        if ROTATED.search(path) and offset + len(text) >= size or (end == 0 and len(text) >= CHUNK):
-            end = len(text)                                     # nobody will finish this line
-        lines = [l.decode("utf-8", "replace") for l in text[:end].removesuffix(b"\n").split(b"\n")] if end else []
-        lines = [l for l in lines if l.strip()]
-        rewritten = bool(events)
+            size = info.st_size
+            change = self._file_change(file, size, offset, tail)
+            if change:
+                events.append(self.note(
+                    f"log.{change}", host, path, f"{path} was {change} on the host",
+                    {"size_before": offset, "size_now": size},
+                ))
+                offset, repeats = 0, True
+            data = self._read_bytes(file, offset, size if change else CHUNK)
+
+        # Skip previously collected copies, including lines added in this round.
+        finished = offset + len(data) >= size
+        lines, end = self._decode_lines(data, rotated and finished)
         if repeats and lines:
             lines = self._unstored(host, lines, so_far)
         now = dt.datetime.now(UTC)
         for line in lines:
             event = normalize(host, path, line, self.inventory, now)
             event["file_id"] = file_id
-            if rewritten:
+            if change:
                 event["details"]["after_tampering"] = True      # this copy of the log is not the original
             events.append(event)
-        used = bytes(data[:end])
-        tail = ((tail if offset else b"") + used)[-TAIL:]
-        if place is None or used or rewritten or place["path"] != path:
+
+        # Advance only past bytes that formed a complete record. Keep the raw
+        # bytes immediately before that point to check for rewrites next time.
+        tail = ((tail if offset else b"") + data[:end])[-TAIL:]
+        if place is None or end or change or place["path"] != path:
             self.store.db.execute("INSERT OR REPLACE INTO files VALUES(?, ?, ?, ?, ?)", (host, file_id, path, offset + end, tail))
-        return events, offset + len(text) >= size
+        return events, finished
+
+    @staticmethod
+    def _file_change(file: BinaryIO, size: int, offset: int, tail: bytes) -> str | None:
+        """Identify truncation or rewriting relative to the stored position."""
+        if size < offset:
+            return "truncated"
+        file.seek(max(offset - len(tail), 0))
+        return "modified" if file.read(len(tail)) != tail else None
+
+    @staticmethod
+    def _read_bytes(file: BinaryIO, offset: int, limit: int) -> bytes:
+        """Read up to the byte limit, accounting for short reads."""
+        file.seek(offset)
+        data = bytearray()
+        while len(data) < limit and (piece := file.read(limit - len(data))):
+            data.extend(piece)
+        return bytes(data)
+
+    @staticmethod
+    def _decode_lines(data: bytes, rotated_end: bool) -> tuple[list[str], int]:
+        """Decode complete lines and return the number of bytes consumed."""
+        text = data.translate(_SCRAMBLE)
+        end = text.rfind(b"\n") + 1
+        # A rotated file will not grow. An overlong line must still make progress.
+        if rotated_end or (end == 0 and len(text) >= CHUNK):
+            end = len(text)
+        lines = text[:end].decode("utf-8", "replace").removesuffix("\n").split("\n")
+        return [line for line in lines if line.strip()], end
 
     def _unstored(self, host: str, lines: list[str], so_far: list[dict]) -> list[str]:
         """Leave out lines this host already gave us, counting how often each occurs."""
         wanted = set(lines)
         have = Counter(r["raw"] for r in self.store.db.execute("SELECT raw FROM events WHERE host = ?", (host,)) if r["raw"] in wanted)
         have.update(e["raw"] for e in so_far if e["host"] == host)
+        # Match occurrences individually so repeated lines can still be new.
         fresh = []
         for line in lines:
             if have[line] > 0:
@@ -256,11 +310,13 @@ class Collector:
 
     # -- the collector's own events ----------------------------------------------------
     def note(self, kind: str, host: str = "siem", path: str | None = None, reason: str | None = None, details: dict | None = None) -> dict:
+        """Build a collector-generated event with the current collection time."""
         now = iso(dt.datetime.now(UTC))
         return {"timestamp": now, "collected_at": now, "host": host, "source": "collector", "event_type": kind, "reason": reason,
                 "log_path": path, "details": details or {}, "raw": f"collector: {reason or kind}"}
 
     def started(self) -> None:
+        """Record startup and include the previous checkpoint after an unclean stop."""
         with self.store.transaction():
             clean = self.store.meta("running") != "yes"
             self.store.add([self.note("collector.started", reason=None if clean else "the last run ended without stopping properly",
@@ -268,10 +324,12 @@ class Collector:
             self.store.set_meta("running", "yes")
 
     def stopped(self) -> None:
+        """Record a clean shutdown and clear the running flag in the same transaction."""
         with self.store.transaction():
             self.store.add([self.note("collector.stopped")])
             self.store.set_meta("running", "no")
 
     def purge(self) -> int:
+        """Delete expired events in one store transaction."""
         with self.store.transaction():
             return self.store.purge(iso(dt.datetime.now(UTC) - dt.timedelta(days=self.retention_days)))
