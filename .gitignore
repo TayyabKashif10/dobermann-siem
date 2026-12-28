@@ -8,4 +8,4 @@ report/
 presentation/
 /dobermann-demo.mp4
 /output/
-*.py 
+/distribute.py
